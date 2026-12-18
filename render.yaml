@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: jjtrains
+    runtime: docker
+    plan: free
+    region: oregon
+    branch: main
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /__health
+    autoDeploy: true
