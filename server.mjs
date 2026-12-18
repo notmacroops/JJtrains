@@ -176,6 +176,24 @@ const TRAKSY_INJECT_BLOCK = String.raw`<!-- rtt-traksy-link -->
   a.service .tid{color:#2cc5db;cursor:pointer}
   a.service:hover .tid{color:#6fe3f2;text-decoration:underline;text-underline-offset:2px}
   a.service .tid:focus-visible{color:#6fe3f2;outline:1px solid #2cc5db;outline-offset:2px}
+  body .top-bar-container .top-bar .logo-container.rtt-brand-cluster{display:flex;align-items:center;gap:14px;width:auto;min-width:0;max-width:none;height:52px;margin-left:0;padding:0;background:none}
+  .logo-container.rtt-brand-cluster > a:not(.rtt-brand-swap){display:flex;align-items:center;flex:0 0 auto;line-height:0}
+  body .top-bar-container .top-bar .logo-container.rtt-brand-cluster .logo{display:block;width:5.5rem;height:2rem;background-size:contain;background-position:left center;background-repeat:no-repeat}
+  .rtt-brand-swap{flex:0 0 auto;display:inline-flex;align-items:center;gap:9px;padding:4px 11px 4px 6px;border:1px solid rgba(230,230,230,.28);background:#041215;color:#fefefe;text-decoration:none;font-family:urania,"Helvetica Neue",Helvetica,Arial,sans-serif;font-size:13.5px;font-weight:700;line-height:1;letter-spacing:.09em;text-transform:uppercase;white-space:nowrap;cursor:pointer;transition:background-color .15s ease,border-color .15s ease,color .15s ease}
+  .rtt-brand-swap img{display:block;flex:0 0 auto;width:28px;height:28px}
+  .rtt-brand-swap:hover{border-color:#2cc5db;background:rgba(44,197,219,.12);color:#fff}
+  .rtt-brand-swap:active{background:rgba(44,197,219,.2)}
+  .rtt-brand-swap:focus-visible{outline:2px solid #2cc5db;outline-offset:3px}
+  @media (min-width:40em){
+    body.large-logo .top-bar-container .top-bar .logo-container.rtt-brand-cluster{height:auto;padding:2rem 0}
+    body.large-logo .top-bar-container .top-bar .logo-container.rtt-brand-cluster .logo{width:16.125rem;height:3.75rem}
+  }
+  @media (max-width:639.98px){
+    body .top-bar-container .top-bar .logo-container.rtt-brand-cluster{gap:10px}
+    .rtt-brand-swap{gap:7px;padding:4px 9px 4px 5px;font-size:12px}
+    .rtt-brand-swap img{width:24px;height:24px}
+    body .top-bar-container .top-bar .logo-container.rtt-brand-cluster .logo{width:4.75rem;height:1.75rem}
+  }
 </style>
 <script id="rtt-traksy-script">
 (function () {
@@ -197,11 +215,49 @@ const TRAKSY_INJECT_BLOCK = String.raw`<!-- rtt-traksy-link -->
     try { uid = decodeURIComponent(uid); } catch (e) {}
     return { uid: uid, date: m[2] };
   }
+  function currentBack() {
+    var p = location.pathname;
+    try { p = decodeURIComponent(p); } catch (e) {}
+    return p + location.search;
+  }
+  function wireSwap() {
+    var container = document.querySelector('.logo-container');
+    if (!container) return null;
+    var existing = container.querySelector('.rtt-brand-swap');
+    if (existing) return existing;
+    var logoLink = container.querySelector('a');
+    if (!logoLink) return null;
+    container.classList.add('rtt-brand-cluster');
+    var a = document.createElement('a');
+    a.className = 'rtt-brand-swap';
+    a.id = 'rtt-swap-traksy';
+    a.href = '/traksy';
+    a.title = 'Switch to the live Traksy map';
+    a.setAttribute('aria-label', 'Switch to Traksy live map');
+    var img = document.createElement('img');
+    img.src = '/assets/img/traksy-logo.svg';
+    img.alt = '';
+    img.width = 28;
+    img.height = 28;
+    var text = document.createElement('span');
+    text.textContent = 'Traksy';
+    a.appendChild(img);
+    a.appendChild(text);
+    container.insertBefore(a, logoLink);
+    return a;
+  }
   function wireServiceHeader() {
     var info = serviceRouteInfo();
     if (!info) return;
     var header = document.querySelector('#servicetitle .header');
-    if (!header || header.querySelector('a.rtt-traksy-link')) return;
+    if (!header) return;
+    var swap = wireSwap();
+    var existing = header.querySelector('a.rtt-traksy-link');
+    if (existing) {
+      var hcExisting = existing.getAttribute('data-headcode') || (existing.textContent || '').trim();
+      if (swap && HEADCODE.test(hcExisting)) swap.href = traksyHref(hcExisting, info.uid, info.date, currentBack());
+      return;
+    }
     for (var i = 0; i < header.childNodes.length; i++) {
       var node = header.childNodes[i];
       if (node.nodeType !== 3) continue;
@@ -210,12 +266,13 @@ const TRAKSY_INJECT_BLOCK = String.raw`<!-- rtt-traksy-link -->
       var hc = m[2];
       var a = document.createElement('a');
       a.className = 'rtt-traksy-link';
-      a.href = traksyHref(hc, info.uid, info.date);
+      a.href = traksyHref(hc, info.uid, info.date, currentBack());
       a.title = 'Show ' + hc + ' on the live Traksy map';
       a.setAttribute('data-headcode', hc);
       a.appendChild(document.createTextNode(hc));
       node.nodeValue = m[1] + node.nodeValue.slice(m[0].length);
       header.insertBefore(a, node);
+      if (swap) swap.href = a.href;
       return;
     }
   }
@@ -247,7 +304,7 @@ const TRAKSY_INJECT_BLOCK = String.raw`<!-- rtt-traksy-link -->
     if (!HEADCODE.test(hc)) return null;
     var m = (anchor.getAttribute('href') || '').match(SERVICE_HREF);
     if (!m) return null;
-    return traksyHref(hc, m[1], m[2], location.pathname + location.search);
+    return traksyHref(hc, m[1], m[2], currentBack());
   }
   document.addEventListener('click', function (e) {
     var href = rowTraksyTarget(e.target);
@@ -264,7 +321,7 @@ const TRAKSY_INJECT_BLOCK = String.raw`<!-- rtt-traksy-link -->
     e.preventDefault();
     location.href = href;
   }, true);
-  function init() { wireServiceHeader(); wireDetailRows(document); }
+  function init() { wireSwap(); wireServiceHeader(); wireDetailRows(document); }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 })();
@@ -2282,6 +2339,13 @@ async function serveTraksyPage(req, res, url) {
     areaLabel = 'Traksy live map';
     note = 'No headcode supplied · showing the Traksy live map home';
   }
+  let jjHref = '/';
+  if (uidRaw && /^\d{4}-\d{2}-\d{2}$/.test(dateRaw)) {
+    const uidPath = /^gb-nr:/i.test(uidRaw) ? uidRaw : `gb-nr:${uidRaw}`;
+    jjHref = `/service/${encodeURIComponent(uidPath)}/${dateRaw}/detailed`;
+  } else if (/^\/service\/[^\s"'<>]*$/.test(backRaw)) {
+    jjHref = backRaw;
+  }
   const externalSrc = `${TRAKSY_ORIGIN}${iframeSrc}`;
 
   const heading = routeLine || areaLabel;
@@ -2312,8 +2376,12 @@ async function serveTraksyPage(req, res, url) {
   html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
   body{display:flex;flex-direction:column;height:100vh;height:100dvh;min-height:0;overflow:hidden;background:var(--bg);color:var(--ink);font-family:urania,"Helvetica Neue",Helvetica,Roboto,Arial,sans-serif;font-size:15px;-webkit-font-smoothing:antialiased;overscroll-behavior:none}
   .rtt-top{position:relative;z-index:30;flex:0 0 auto;display:flex;align-items:center;gap:16px;min-height:58px;padding:calc(10px + env(safe-area-inset-top)) calc(20px + env(safe-area-inset-right)) 10px calc(20px + env(safe-area-inset-left));background:var(--bg);border-bottom:1px solid var(--line)}
-  .rtt-brand{flex:0 0 auto;display:flex;align-items:center;line-height:0}
+  .rtt-brands{flex:0 0 auto;display:flex;align-items:center;gap:12px}
+  .rtt-brand-swap{flex:0 0 auto;display:inline-flex;align-items:center;gap:8px;padding:5px 10px 5px 6px;border:1px solid rgba(230,230,230,.28);background:#041215;color:var(--white);font-family:urania,"Helvetica Neue",Helvetica,Arial,sans-serif;font-size:13px;font-weight:700;line-height:1;letter-spacing:.09em;text-transform:uppercase;white-space:nowrap}
+  .rtt-brand-swap img{display:block;flex:0 0 auto;width:26px;height:26px;border-radius:5px}
+  .rtt-brand{flex:0 0 auto;display:flex;align-items:center;line-height:0;text-decoration:none}
   .rtt-brand img{display:block;height:32px;width:auto;max-width:100%}
+  .rtt-brand:hover{opacity:.85}
   .rtt-brand:focus-visible{outline:2px solid var(--cyan);outline-offset:4px}
   .rtt-rule{flex:0 0 auto;width:1px;height:32px;background:var(--line)}
   .rtt-service{display:flex;align-items:center;gap:12px;min-width:0;flex:1 1 auto}
@@ -2394,7 +2462,10 @@ async function serveTraksyPage(req, res, url) {
   }
   @media (max-width:640px){
     .rtt-top{gap:8px 10px;padding:calc(8px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right)) 8px calc(12px + env(safe-area-inset-left))}
-    .rtt-brand img{height:26px}
+    .rtt-brands{gap:8px}
+    .rtt-brand-swap{gap:6px;padding:4px 8px 4px 5px;font-size:11.5px}
+    .rtt-brand-swap img{width:22px;height:22px;border-radius:4px}
+    .rtt-brand img{height:24px}
     .rtt-service{gap:8px}
     .rtt-code{font-size:16px;padding:4px 7px 3px}
     .rtt-heading{font-size:15px}
@@ -2441,7 +2512,10 @@ async function serveTraksyPage(req, res, url) {
 </head>
 <body>
 <header class="rtt-top">
-  <a class="rtt-brand" href="/" title="JJTrains home"><img src="/assets/svg/jjtrains_logo_large_white_dark.svg" alt="JJTrains"></a>
+  <div class="rtt-brands">
+    <span class="rtt-brand-swap" title="Traksy live map"><img src="/assets/img/traksy-logo.svg" alt=""><span>Traksy</span></span>
+    <a class="rtt-brand" href="${escapeHtml(jjHref)}" title="Switch to JJTrains" aria-label="Switch to JJTrains"><img src="/assets/svg/jjtrains_logo_large_white_dark.svg" alt="JJTrains"></a>
+  </div>
   <span class="rtt-rule" aria-hidden="true"></span>
   <div class="rtt-service">
     ${displayHeadcode ? `<span class="rtt-code">${escapeHtml(displayHeadcode)}</span>` : ''}
