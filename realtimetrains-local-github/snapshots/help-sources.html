@@ -1,0 +1,674 @@
+<!doctype html>
+<html class="no-js" lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="x-ua-compatible" content="ie=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="author" content="Realtime Trains" />
+
+    
+    
+    
+      <meta name="description" content="Realtime Trains is an independent source of live realtime running information for the Great British railway network." />
+      <meta property="og:description" content="Realtime Trains is an independent source of live realtime running information for the Great British railway network." />
+      <meta name="twitter:description" content="Realtime Trains is an independent source of live realtime running information for the Great British railway network." />
+    
+
+    
+      
+      <title>Data Sources | Realtime Trains</title>
+      <meta property="og:title" content="Data Sources | Realtime Trains" />
+      <meta name="twitter:title" content="Data Sources | Realtime Trains" />
+    
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Realtime Trains" />
+    <meta property="og:locale" content="en_GB" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image" content="https://www.realtimetrains.co.uk/assets/img/og-card-0f2b0f55.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    
+      <meta property="og:url" content="https://www.realtimetrains.co.uk/help/sources/" />
+    
+
+    
+
+    <!-- Theme initialisation: must run synchronously before CSS to prevent flash -->
+    <script>(function(){var t=localStorage.getItem('rtt-theme');if(t)document.documentElement.setAttribute('data-theme',t);})();</script>
+
+    <!-- preloads -->
+    <link rel="preload" href="/assets/fonts/riftsoft-bold-webfont.woff" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="/assets/fonts/uraniamed-webfont.woff2" as="font" type="font/woff2" crossorigin>
+    
+      <link rel="preload" as="script" href="https://securepubads.g.doubleclick.net/tag/js/gpt.js" />
+    
+
+    <link rel="stylesheet" href="/assets/css/app-19e7277c.css">
+    
+
+    
+    <!-- InMobi Choice. Consent Manager Tag v3.0 (for TCF 2.2) -->
+    <script type="text/javascript" async=true>
+    (function() {
+      var host = 'realtimetrains.co.uk';
+      var element = document.createElement('script');
+      var firstScript = document.getElementsByTagName('script')[0];
+      var url = 'https://cmp.inmobi.com'
+        .concat('/choice/', 'XkfG2WhnZrG21', '/', host, '/choice.js?tag_version=V3');
+      var uspTries = 0;
+      var uspTriesLimit = 3;
+      element.async = true;
+      element.type = 'text/javascript';
+      element.src = url;
+
+      firstScript.parentNode.insertBefore(element, firstScript);
+
+      function makeStub() {
+        var TCF_LOCATOR_NAME = '__tcfapiLocator';
+        var queue = [];
+        var win = window;
+        var cmpFrame;
+
+        function addFrame() {
+          var doc = win.document;
+          var otherCMP = !!(win.frames[TCF_LOCATOR_NAME]);
+
+          if (!otherCMP) {
+            if (doc.body) {
+              var iframe = doc.createElement('iframe');
+
+              iframe.style.cssText = 'display:none';
+              iframe.name = TCF_LOCATOR_NAME;
+              doc.body.appendChild(iframe);
+            } else {
+              setTimeout(addFrame, 5);
+            }
+          }
+          return !otherCMP;
+        }
+
+        function tcfAPIHandler() {
+          var gdprApplies;
+          var args = arguments;
+
+          if (!args.length) {
+            return queue;
+          } else if (args[0] === 'setGdprApplies') {
+            if (
+              args.length > 3 &&
+              args[2] === 2 &&
+              typeof args[3] === 'boolean'
+            ) {
+              gdprApplies = args[3];
+              if (typeof args[2] === 'function') {
+                args[2]('set', true);
+              }
+            }
+          } else if (args[0] === 'ping') {
+            var retr = {
+              gdprApplies: gdprApplies,
+              cmpLoaded: false,
+              cmpStatus: 'stub'
+            };
+
+            if (typeof args[2] === 'function') {
+              args[2](retr);
+            }
+          } else {
+            if(args[0] === 'init' && typeof args[3] === 'object') {
+              args[3] = Object.assign(args[3], { tag_version: 'V3' });
+            }
+            queue.push(args);
+          }
+        }
+
+        function postMessageEventHandler(event) {
+          var msgIsString = typeof event.data === 'string';
+          var json = {};
+
+          try {
+            if (msgIsString) {
+              json = JSON.parse(event.data);
+            } else {
+              json = event.data;
+            }
+          } catch (ignore) {}
+
+          var payload = json.__tcfapiCall;
+
+          if (payload) {
+            window.__tcfapi(
+              payload.command,
+              payload.version,
+              function(retValue, success) {
+                var returnMsg = {
+                  __tcfapiReturn: {
+                    returnValue: retValue,
+                    success: success,
+                    callId: payload.callId
+                  }
+                };
+                if (msgIsString) {
+                  returnMsg = JSON.stringify(returnMsg);
+                }
+                if (event && event.source && event.source.postMessage) {
+                  event.source.postMessage(returnMsg, '*');
+                }
+              },
+              payload.parameter
+            );
+          }
+        }
+
+        while (win) {
+          try {
+            if (win.frames[TCF_LOCATOR_NAME]) {
+              cmpFrame = win;
+              break;
+            }
+          } catch (ignore) {}
+
+          if (win === window.top) {
+            break;
+          }
+          win = win.parent;
+        }
+        if (!cmpFrame) {
+          addFrame();
+          win.__tcfapi = tcfAPIHandler;
+          win.addEventListener('message', postMessageEventHandler, false);
+        }
+      };
+
+      makeStub();
+
+      function makeGppStub() {
+        const CMP_ID = 10;
+        const SUPPORTED_APIS = [
+          '2:tcfeuv2',
+          '6:uspv1',
+          '7:usnatv1',
+          '8:usca',
+          '9:usvav1',
+          '10:uscov1',
+          '11:usutv1',
+          '12:usctv1'
+        ];
+
+        window.__gpp_addFrame = function (n) {
+          if (!window.frames[n]) {
+            if (document.body) {
+              var i = document.createElement("iframe");
+              i.style.cssText = "display:none";
+              i.name = n;
+              document.body.appendChild(i);
+            } else {
+              window.setTimeout(window.__gpp_addFrame, 10, n);
+            }
+          }
+        };
+        window.__gpp_stub = function () {
+          var b = arguments;
+          __gpp.queue = __gpp.queue || [];
+          __gpp.events = __gpp.events || [];
+
+          if (!b.length || (b.length == 1 && b[0] == "queue")) {
+            return __gpp.queue;
+          }
+
+          if (b.length == 1 && b[0] == "events") {
+            return __gpp.events;
+          }
+
+          var cmd = b[0];
+          var clb = b.length > 1 ? b[1] : null;
+          var par = b.length > 2 ? b[2] : null;
+          if (cmd === "ping") {
+            clb(
+              {
+                gppVersion: "1.1", // must be “Version.Subversion”, current: “1.1”
+                cmpStatus: "stub", // possible values: stub, loading, loaded, error
+                cmpDisplayStatus: "hidden", // possible values: hidden, visible, disabled
+                signalStatus: "not ready", // possible values: not ready, ready
+                supportedAPIs: SUPPORTED_APIS, // list of supported APIs
+                cmpId: CMP_ID, // IAB assigned CMP ID, may be 0 during stub/loading
+                sectionList: [],
+                applicableSections: [-1],
+                gppString: "",
+                parsedSections: {},
+              },
+              true
+            );
+          } else if (cmd === "addEventListener") {
+            if (!("lastId" in __gpp)) {
+              __gpp.lastId = 0;
+            }
+            __gpp.lastId++;
+            var lnr = __gpp.lastId;
+            __gpp.events.push({
+              id: lnr,
+              callback: clb,
+              parameter: par,
+            });
+            clb(
+              {
+                eventName: "listenerRegistered",
+                listenerId: lnr, // Registered ID of the listener
+                data: true, // positive signal
+                pingData: {
+                  gppVersion: "1.1", // must be “Version.Subversion”, current: “1.1”
+                  cmpStatus: "stub", // possible values: stub, loading, loaded, error
+                  cmpDisplayStatus: "hidden", // possible values: hidden, visible, disabled
+                  signalStatus: "not ready", // possible values: not ready, ready
+                  supportedAPIs: SUPPORTED_APIS, // list of supported APIs
+                  cmpId: CMP_ID, // list of supported APIs
+                  sectionList: [],
+                  applicableSections: [-1],
+                  gppString: "",
+                  parsedSections: {},
+                },
+              },
+              true
+            );
+          } else if (cmd === "removeEventListener") {
+            var success = false;
+            for (var i = 0; i < __gpp.events.length; i++) {
+              if (__gpp.events[i].id == par) {
+                __gpp.events.splice(i, 1);
+                success = true;
+                break;
+              }
+            }
+            clb(
+              {
+                eventName: "listenerRemoved",
+                listenerId: par, // Registered ID of the listener
+                data: success, // status info
+                pingData: {
+                  gppVersion: "1.1", // must be “Version.Subversion”, current: “1.1”
+                  cmpStatus: "stub", // possible values: stub, loading, loaded, error
+                  cmpDisplayStatus: "hidden", // possible values: hidden, visible, disabled
+                  signalStatus: "not ready", // possible values: not ready, ready
+                  supportedAPIs: SUPPORTED_APIS, // list of supported APIs
+                  cmpId: CMP_ID, // CMP ID
+                  sectionList: [],
+                  applicableSections: [-1],
+                  gppString: "",
+                  parsedSections: {},
+                },
+              },
+              true
+            );
+          } else if (cmd === "hasSection") {
+            clb(false, true);
+          } else if (cmd === "getSection" || cmd === "getField") {
+            clb(null, true);
+          }
+          //queue all other commands
+          else {
+            __gpp.queue.push([].slice.apply(b));
+          }
+        };
+        window.__gpp_msghandler = function (event) {
+          var msgIsString = typeof event.data === "string";
+          try {
+            var json = msgIsString ? JSON.parse(event.data) : event.data;
+          } catch (e) {
+            var json = null;
+          }
+          if (typeof json === "object" && json !== null && "__gppCall" in json) {
+            var i = json.__gppCall;
+            window.__gpp(
+              i.command,
+              function (retValue, success) {
+                var returnMsg = {
+                  __gppReturn: {
+                    returnValue: retValue,
+                    success: success,
+                    callId: i.callId,
+                  },
+                };
+                event.source.postMessage(msgIsString ? JSON.stringify(returnMsg) : returnMsg, "*");
+              },
+              "parameter" in i ? i.parameter : null,
+              "version" in i ? i.version : "1.1"
+            );
+          }
+        };
+        if (!("__gpp" in window) || typeof window.__gpp !== "function") {
+          window.__gpp = window.__gpp_stub;
+          window.addEventListener("message", window.__gpp_msghandler, false);
+          window.__gpp_addFrame("__gppLocator");
+        }
+      };
+
+      makeGppStub();
+
+      var uspStubFunction = function() {
+        var arg = arguments;
+        if (typeof window.__uspapi !== uspStubFunction) {
+          setTimeout(function() {
+            if (typeof window.__uspapi !== 'undefined') {
+              window.__uspapi.apply(window.__uspapi, arg);
+            }
+          }, 500);
+        }
+      };
+
+      var checkIfUspIsReady = function() {
+        uspTries++;
+        if (window.__uspapi === uspStubFunction && uspTries < uspTriesLimit) {
+          console.warn('USP is not accessible');
+        } else {
+          clearInterval(uspInterval);
+        }
+      };
+
+      if (typeof window.__uspapi === 'undefined') {
+        window.__uspapi = uspStubFunction;
+        var uspInterval = setInterval(checkIfUspIsReady, 6000);
+      }
+    })();
+    </script>
+    <!-- End InMobi Choice. Consent Manager Tag v3.0 (for TCF 2.2) -->
+    
+    
+    <!-- Google tag (gtag.js) -->
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-WEGBFXM865"></script>
+    <script>
+      window.dataLayer = window.dataLayer || [];
+      function gtag(){dataLayer.push(arguments);}
+      gtag('js', new Date());
+
+      gtag('config', 'G-WEGBFXM865');
+    </script>
+    
+    
+      <!-- ad load here -->
+      <script>
+        window.tude = window.tude || { cmd: [] };
+        tude.cmd.push(function() {     
+
+        });
+      </script>
+      <script async src="https://htlbid.com/v3/realtimetrains.co.uk/htlbid.js"></script>
+
+      
+    
+
+    <!-- Default favicon -->
+    <link rel="icon" href="/assets/img/favicon/favicon-32-e2f594ea.png" sizes="32x32">
+    <link rel="icon" href="/assets/img/favicon/favicon-128-fe240911.png" sizes="128x128">
+    <link rel="icon" href="/assets/img/favicon/favicon-196-faa33d8b.png" sizes="196x196">
+
+    <!-- iOS -->
+    <link rel="apple-touch-icon" href="/assets/img/favicon/favicon-152-c163e435.png" sizes="152x152">
+    <link rel="apple-touch-icon" href="/assets/img/favicon/favicon-180-9219c090.png" sizes="180x180">
+
+    <!-- Android -->
+    <link rel="shortcut icon" href="/assets/img/favicon/favicon-196-faa33d8b.png" sizes="196x196">
+    
+  </head>
+  <body class="  "   >
+<div class="top-bar-container">
+  <div class="row column">
+    <div class="top-bar">
+      <div class="top-bar-title">
+        <div class="logo-container">
+          <a href="/"><div class="logo" aria-label="RTT Logo"></div></a>
+        </div>
+      </div>
+      <div class="text-right responsive-menu" data-responsive-toggle="top-bar-items" >
+        <div class="title-bar-title" id="title-bar-title">Menu</div>
+        <button class="menu-icon" type="button" data-toggle="top-bar-items" aria-labelledby="title-bar-title"></button>
+      </div>
+      
+        <div id="top-bar-items">
+          <div class="top-bar-left"><ul class="menu dropdown" data-dropdown-menu>
+    <li ><a href="/search/">Search</a>
+    <li><a href="//www.realtimetickets.co.uk">Tickets</a>
+    <li id="rtt-plus-menu-dropdown" class="hide">
+        <a href="#">RTT&plus;</a>
+        <ul class="menu vertical">
+            <li><a href="/search/vehiclesearch">Search by Vehicle</a></li>
+            <li><a href="/search/fleetsearch">Search by Fleet</a></li>
+        </ul>
+    </li>
+
+    <li>
+        <a href="#">More</a>
+        <ul class="menu vertical">
+            <li><a href="/plus/">Get RTT&plus;</a></li>
+            <li><a href="//blog.realtimetrains.com">News</a>
+            <li><a href="//shop.realtimetrains.com">Shop</a>
+        </ul>
+    </li>
+
+
+</ul></div>
+          <div class="top-bar-right"><form method="get" action="/search/handler">
+    <ul class="menu dropdown" data-dropdown-menu>
+        <li>
+            <a href="#"><icon class="glyphicons glyphicons-user-rounded" id="user-login-icon"></icon></a>
+            <ul class="menu vertical">
+                <li class="login-controller-logged-out hide">
+                    <a href="/auth/login" class="login-controller" id="login-controller-login">Login</a>
+                </li>
+                <li class="login-controller-logged-out hide">
+                    <a href="https://accounts.realtimetrains.com/register" class="login-controller-register">Register</a>
+                </li>
+                <li class="login-controller-logged-in hide">
+                    <a href="https://subscriptions.realtimetrains.com" class="login-controller" id="login-controller-subscriptions">Subscriptions</a>
+                </li>
+                <li class="login-controller-logged-in hide">
+                    <a href="https://accounts.realtimetrains.com" class="login-controller" id="login-controller-account">My Account</a>
+                </li>
+                <li class="login-controller-logged-in hide">
+                    <a href="/auth/logout" class="login-controller" id="login-controller-logout">Logout</a>
+                </li>
+            </ul>
+        </li>
+
+        <li id="qs-container"><input type="search" placeholder="Quick Search" name="qsearch">
+        <li><button class="button" type="submit">Go</button>
+                      
+    
+    </ul>
+
+</form></div>
+        </div>
+      
+    </div>
+  </div>
+</div>
+<main>
+    <div class="grid-container">
+        <div class="grid-x grid-padding-x">
+            <div class="medium-3 cell">
+              
+                <h3>Menu</h3><div class="callout none">
+    <ul class="menu vertical">
+        <li ><a href="/help/">Frequently asked questions</a>
+        <li ><a href="/help/trackyourtrain/">Track Your Train</a>
+        <li ><a href="/help/knowyourtrain/">Know Your Train</a>
+        <li class="active"><a href="/help/sources/">Data sources</a>
+        <li ><a href="/help/limitations/">Limitations</a>
+        <li ><a href="/help/status/">Site status</a>
+
+        <li class="menu-text">Elsewhere</li>
+        <li><a href="/about/">About us</a>
+        <li><a href="/about/contact/">Contact us</a>
+    </ul>
+</div>
+
+
+            </div>
+            <div class="medium-9 cell">
+                
+<h3>Data sources</h3>
+
+<h4>Network Rail</h4>
+<div class="callout">
+    <p>We make use of <a href="https://datafeeds.networkrail.co.uk">open data feeds from Network Rail</a>. We currently use the following:</p>
+    <ul>
+        <li><strong>TRUST (Train Movements)</strong><br />
+            Data with respect to train movements and cancellations across the entire network.</li>
+        <li><strong>TD (Train Describer)</strong><br />
+            Providing data with respect to train passage through signalling systems.</li>
+        <li><strong>Schedule</strong><br />
+            Providing the base schedule information for day to day running.</li>
+        <li><strong>Very Short Term Plan schedules (VSTP)</strong><br />
+            When services are disrupted, the VSTP process allows train operating companies to add and amend schedules.</li>
+    </ul>
+
+    <p>Data feeds provided by Network Rail contain information owned by Network Rail Infrastructure Limited under <a href="https://www.networkrail.co.uk/who-we-are/transparency-and-ethics/transparency/open-data-feeds/network-rail-infrastructure-limited-data-feeds-licence/">this licence</a>.</p>
+</div>
+
+<h4>Rail Industry</h4>
+<div class="callout">
+    <p>We work with selected train operators to provide live train lengths, types and allocations. You can find out more at the <a href="/help/knowyourtrain/">Know Your Train information page</a>.</p>
+    <p>Some of this data is collected from other sources, which contains public sector information licensed under the Open Government Licence v3.0.</p>
+</div>
+
+<h4>Other</h4>
+<div class="callout">
+    <p>We have a number of internal data sources that are applied against external feeds to provide train information. These include:</p>
+    <ul>
+        <li><strong>Offsetstore</strong><br />
+            Used to generate a network wide mathematical model determining the location of trains and their passage through the network. This system also contains our bespoke mapping tables for application against external signalling data feeds.
+        <li><strong>railgeometry</strong><br />
+            Our internal system for holding an overall location map of the network to facilitate calculating operational distances and intermediate passing points.
+    </ul>
+
+    <p>We also work with selected train operators, preserved or community railways to provide information about their train services. The data feeds used on Realtime Trains are as follows:</p>
+    <ul>
+        <li><strong>Realtime Heritage</strong><br />
+            Train services operated by Swanage Railway are collected and processed through our Realtime Heritage platform, making use of bespoke GPS tracking units.
+    </ul>
+</div>
+            </div>
+        </div>
+    </div>
+</main>
+      <div class="ad-wrapper">
+        <div 
+          class="ad-unit btf" 
+           
+          >
+        </div>
+  
+      </div>
+
+
+
+    <footer>
+      
+      
+        <hr />
+        <div class="grid-container">
+          <div class="grid-x grid-y-margin">
+            <div class="small-12 cell" id="popular-departures-footer">
+              <h5>Popular Departure Boards</h5>
+              <div class="stations">
+                <a href="/search/simple/gb-nr:LBG">London Bridge</a>
+                <a href="/search/simple/gb-nr:WAT">London Waterloo</a>
+                <a href="/search/simple/gb-nr:EUS">London Euston</a>
+                <a href="/search/simple/gb-nr:PAD">London Paddington</a> 
+                <a href="/search/simple/gb-nr:VIC">London Victoria</a>
+                <a href="/search/simple/gb-nr:LST">London Liverpool Street</a> 
+                <a href="/search/simple/gb-nr:CLJ">Clapham Junction</a>
+                <a href="/search/simple/gb-nr:LDS">Leeds</a>
+                <a href="/search/simple/gb-nr:MAN">Manchester Piccadilly</a>
+                <a href="/search/simple/gb-nr:NCL">Newcastle</a> 
+                <a href="/search/simple/gb-nr:BHM">Birmingham New Street</a>
+                <a href="/search/simple/gb-nr:EDB">Edinburgh Waverley</a>
+                <a href="/search/simple/gb-nr:GLQ">Glasgow Queen Street</a> 
+                <a href="/search/simple/gb-nr:GLC">Glasgow Central</a>
+                <a href="#" id="dyn-station-link"><span id="dyn-station-name"></span></a>
+              </div>
+            </div>
+          </div>
+        </div>
+        <script src="/assets/js/hp-randstn-93930f37.js"></script>
+      
+      <hr />
+      <div class="grid-container">
+        <div class="grid-x grid-y-margin">
+          <div class="small-6 medium-3 large-auto cell">
+            <h5><a href="/search/">View The Trains</a></h5>
+            <ul class="no-bullet">
+              <li><a href="/search/simple/">Simple</a>
+              <li><a href="/search/detailed/">Detailed</a>
+            </ul>
+          </div>
+          <div class="small-6 medium-3 large-auto cell">
+            <h5><a href="/about/products/">RTT Network</a></h5>
+            <ul class="no-bullet">
+              <li><a href="https://www.realtimetickets.co.uk">Realtime Tickets</a>
+              <li><a href="https://www.railmiles.me">RailMiles</a>
+            </ul>
+          </div>
+          <div class="small-6 medium-3 large-auto cell">
+            <h5><a href="/help/">Help</a></h5>
+            <ul class="no-bullet">
+              <li><a href="/help/">FAQs</a>
+              <li><a href="/help/sources/">Data sources</a></li>
+              <li><a href="/about/contact/">Contact us</a></li>
+            </ul>
+          </div>
+          <div class="small-6 medium-3 large-auto cell">
+            <h5><a href="/about/">About us</a></h5>
+            <ul class="no-bullet">
+              <li><a href="/about/developer/">Data Products</a></li>
+              <li><a href="/about/consultancy/">Consultancy</a></li>
+              <li><a href="#" data-open="newsletter-modal">Sign up to newsletter</a></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      
+      <hr />
+      <div class="row align-middle">
+        <div class="small-10 column">
+            <ul class="footer-inline">
+                <li><a href="/legal/">T&Cs</a></li>
+                <li><a href="/legal/privacy/">Privacy</a></li>
+                
+                <li><a href="#/" onclick="window.__tcfapi('displayConsentUi', 2, function() {} ); return true;">Consent</a></li>
+                
+                <li><a href="/legal/cookies/">Cookies</a></li>
+                <li><a href="/help/status/">Status</a></li>
+            </ul>
+          
+            <div class="copyright">Realtime Trains, &copy; 2011-2026 Swlines Ltd, its partners and <a href="/help/sources/">data sources</a>. All rights reserved.</div>
+          
+        </div>
+        <div class="small-2 column icons text-right">
+          <a href="#" onclick="window.toggleTheme(); return false;" aria-label="Toggle dark mode">
+            <icon class="glyphicons glyphicons-moon" id="theme-icon-light"></icon>
+            <icon class="glyphicons glyphicons-sun" id="theme-icon-dark"></icon>
+          </a>
+          <span class="show-for-medium">
+            <a href="https://discord.gg/mh3Rm9g9rG"><icon class="glyphicons discord"></icon></a>
+            <a href="https://www.facebook.com/realtimetrains"><icon class="glyphicons facebook"></icon></a>
+          </span>
+        </div>
+      </div>
+      
+        <div class="ad-unit stickyspacer"></div>
+      
+    </footer>
+    <script src="/assets/js/app-4db2783b.js"></script>
+    
+    <div class="hidden" id="url-auth-validate" url="<no value>"></div>
+    <script src="/assets/js/login-239cc660.js"></script>
+    <!--
+      RTT Template Version:
+      
+        Ads
+      
+    -->
+    <script src="/assets/js/newsletter-4a4bc9f0.js" data-hcaptcha-sitekey="049015da-3d4c-4cd8-ae66-bf5254bab78c"></script>
+  </body>
+</html>
