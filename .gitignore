@@ -1,4 +1,7 @@
-﻿cache/
+﻿cache/*
+!cache/ajax_search_stations.json
+!cache/traksy-locations.bin
+!cache/traksy-maplocations.json
 *.log
 tools/
 node_modules/

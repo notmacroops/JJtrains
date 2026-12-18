@@ -39,7 +39,17 @@ fs.mkdirSync(SNAPSHOT_DIR, { recursive: true });
 fs.mkdirSync(ASSET_CACHE_DIR, { recursive: true });
 fs.mkdirSync(PAGE_CACHE_DIR, { recursive: true });
 
-const stations = JSON.parse(fs.readFileSync(STATIONS_PATH, 'utf8'));
+const stations = loadStations();
+
+function loadStations() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(STATIONS_PATH, 'utf8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (err) {
+    console.error('[jjtrains] stations seed unavailable:', err.message);
+    return [];
+  }
+}
 
 const CHROME_PATH = findChrome();
 // Containers and root shells usually cannot use Chrome's setuid sandbox;
