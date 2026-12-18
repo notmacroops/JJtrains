@@ -344,6 +344,7 @@ const BRAND_TEXT_RULES = [
   [/Realtime Trains/g, 'JJTrains'],
   [/RTT&plus;/g, 'JJ&plus;'],
   [/RTT\+/g, 'JJ+'],
+  [/Realtime Tickets/g, 'JJTrains Tickets'],
   [/RTT Logo/g, 'JJTrains logo'],
   [/RTT Network/g, 'JJTrains Network'],
   [/RTT Template Version/g, 'JJTrains Template Version'],
@@ -452,6 +453,33 @@ function sanitizeHtml(html) {
   return out;
 }
 
+function localizeMirrorHref(raw) {
+  const href = String(raw || '').trim();
+  if (!/^(?:https?:)?\/\//i.test(href)) {
+    if (href === '/auth/login' || href === '/auth/register') return '/plus/';
+    if (href === '/auth/logout') return '/';
+    return href;
+  }
+  let u;
+  try {
+    u = new URL(href.startsWith('//') ? `https:${href}` : href);
+  } catch {
+    return href;
+  }
+  const host = u.hostname.toLowerCase();
+  const isRtt = host === 'realtimetrains.co.uk' || host.endsWith('.realtimetrains.co.uk')
+    || host === 'realtimetrains.com' || host.endsWith('.realtimetrains.com');
+  if (isRtt) {
+    if (host === 'www.realtimetrains.co.uk' || host === 'realtimetrains.co.uk') {
+      return `${u.pathname || '/'}${u.search}${u.hash}`;
+    }
+    if (host.startsWith('blog.') || host.startsWith('shop.')) return '/';
+    return '/plus/';
+  }
+  if (host === 'realtimetickets.co.uk' || host.endsWith('.realtimetickets.co.uk')) return '/plus/';
+  return href;
+}
+
 const REWRITE_CACHE_MAX = 96;
 const rewriteCache = new Map();
 
@@ -460,6 +488,10 @@ function rewriteHtmlUncached(html) {
     .split(LIVE_ORIGIN + '/').join('/')
     .split(LIVE_ORIGIN).join('')
     .split('//www.realtimetrains.co.uk/').join('/'));
+  out = out.replace(/\bhref=(["'])([^"']*)\1/gi, (all, quote, href) => {
+    const local = localizeMirrorHref(href);
+    return local === href ? all : `href=${quote}${local}${quote}`;
+  });
   out = out.replace(TRAKSY_INJECT_RE, '');
   out = out.replace(new RegExp(BRAND_HEAD_RE.source, 'gi'), '');
   out = sanitizeHtml(out);
@@ -1248,52 +1280,64 @@ async function getNreBoard(crs, direction) {
 }
 
 const NRE_FALLBACK_STYLE = `<style id="nre-fallback-style">
-  .nre-board-meta{margin:1rem 0 0;font-size:.82rem;line-height:1.5;opacity:.78}
-  .nre-board-meta a{color:inherit;text-decoration:underline}
+  html{display:block!important}
+  body>.spacer{flex:0 0 1rem}
+  body#train_detailed #servicetitle h3 > small{display:block;line-height:1.1}
+  body#train_detailed #servicetitle > .toc > small{display:block;line-height:1.1}
+  body#train_detailed #menu > .nre-svc-menu{display:block}
   .nre-board-empty{padding:1rem;margin:0}
   .callout.nre-messages{margin:0 0 .75rem}
   .callout.nre-messages p{margin:0 0 .35rem;font-size:.9rem;line-height:1.45}
   .callout.nre-messages p:last-child{margin-bottom:0}
-  .nre-svc-actions{display:flex;flex-wrap:wrap;gap:.5rem;margin:0 0 1rem}
+  .nre-svc-actions{display:flex;flex-wrap:wrap;gap:.5rem;margin:0}
   .nre-svc-actions .button{margin:0}
-  .nre-svc-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
-  table.nre-svc-table{width:100%;border-collapse:collapse;font-size:.88rem;line-height:1.35}
-  table.nre-svc-table th,table.nre-svc-table td{padding:.42rem .45rem;border-bottom:1px solid rgba(128,128,128,.28);text-align:left;vertical-align:top;white-space:nowrap}
-  table.nre-svc-table th{font-size:.7rem;letter-spacing:.06em;text-transform:uppercase;opacity:.7}
-  table.nre-svc-table td.nre-stop{white-space:normal;min-width:7rem}
-  table.nre-svc-table tr.nre-pass td{opacity:.55;font-size:.8rem}
-  table.nre-svc-table tr.nre-current td{font-weight:700}
-  .nre-wtt{display:block;font-size:.66rem;font-weight:400;opacity:.6}
-  .nre-late{color:#c0392b}
-  .nre-early{color:#1e8449}
-  @media (max-width:39.9375em){
-    table.nre-svc-table{font-size:.8rem}
-    table.nre-svc-table th,table.nre-svc-table td{padding:.38rem .3rem}
-    table.nre-svc-table td.nre-stop{min-width:6.25rem}
-  }
+  .nre-svc-menu .nre-svc-actions{flex-direction:column}
+  .nre-svc-menu .nre-svc-actions .button{width:100%}
+  @media (max-width:39.9375em){.nre-svc-actions{flex-direction:column}.nre-svc-actions .button{width:100%}}
 </style>`;
 
-function fallbackTopBar(crs) {
-  const links = [
-    '<li><a href="/search/">Search</a></li>',
-    crs ? `<li><a href="/search/simple/gb-nr:${crs}">Departures</a></li>` : '',
-    crs ? `<li><a href="/search/simple/gb-nr:${crs}/arrivals">Arrivals</a></li>` : '',
-    '<li><a href="/traksy">Traksy map</a></li>',
-  ].filter(Boolean).join('');
-  return `<div class="top-bar-container">
-  <div class="row column">
-    <div class="top-bar">
-      <div class="top-bar-title">
-        <div class="logo-container">
-          <a href="/"><div class="logo" aria-label="JJTrains"></div></a>
-        </div>
-      </div>
-      <div id="top-bar-items">
-        <div class="top-bar-left"><ul class="menu">${links}</ul></div>
-      </div>
-    </div>
-  </div>
-</div>`;
+const fallbackShellCache = new Map();
+
+function loadFallbackShell(name) {
+  if (!fallbackShellCache.has(name)) {
+    const file = path.join(SNAPSHOT_DIR, name);
+    if (!fs.existsSync(file)) throw new Error(`fallback shell ${name} missing`);
+    fallbackShellCache.set(name, fs.readFileSync(file, 'utf8'));
+  }
+  return fallbackShellCache.get(name);
+}
+
+function findMatchingDivClose(html, openIdx) {
+  const re = /<\/?div\b[^>]*>/gi;
+  re.lastIndex = openIdx;
+  let depth = 0;
+  let m;
+  while ((m = re.exec(html))) {
+    if (m[0][1] === '/') depth -= 1; else depth += 1;
+    if (depth === 0) return { start: m.index, end: re.lastIndex };
+  }
+  return null;
+}
+
+function replaceOuterDiv(html, openIdx, replacement) {
+  const close = findMatchingDivClose(html, openIdx);
+  if (!close) return html;
+  return html.slice(0, openIdx) + replacement + html.slice(close.end);
+}
+
+function retargetShellHead(html, { title, description, canonicalPath }) {
+  const headEnd = html.search(/<\/head>/i);
+  if (headEnd < 0) return html;
+  let head = html.slice(0, headEnd);
+  const rest = html.slice(headEnd);
+  const titleEsc = escapeHtml(title);
+  const descEsc = escapeHtml(description);
+  head = head.replace(/<title>[\s\S]*?<\/title>/i, `<title>${titleEsc}</title>`);
+  head = head.replace(/<meta\s+(name|property)="((?:description|og:description|twitter:description))"\s+content="[^"]*"\s*\/?>/gi, (all, attr, key) => `<meta ${attr}="${key}" content="${descEsc}">`);
+  head = head.replace(/<meta\s+(name|property)="((?:title|og:title|twitter:title))"\s+content="[^"]*"\s*\/?>/gi, (all, attr, key) => `<meta ${attr}="${key}" content="${titleEsc}">`);
+  head = head.replace(/<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/gi, `<meta property="og:url" content="${escapeHtml(canonicalPath)}">`);
+  head = head.replace(/<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>/gi, `<link rel="canonical" href="${escapeHtml(canonicalPath)}">`);
+  return head + NRE_FALLBACK_STYLE + '\n' + rest;
 }
 
 function nreStatusText(svc, direction) {
@@ -1330,11 +1374,18 @@ function nreRowHtml(svc, direction) {
   return `<a class="service ${svc.cancelled ? 'cancelled' : ''}" href="${href}"><div class="time">${escapeHtml(timeLabel)}</div><div class="notion"></div><div class="location"><span>${escapeHtml(mainName || 'Service')}</span><div class="addl">${escapeHtml(nreStatusText(svc, direction))}<div class="secline">${escapeHtml(seclineBits.join(' · '))}</div></div></div><div class="platformbox">${platformHtml}</div></a>`;
 }
 
+function boardUpsellHtml(name, crs, arrivals) {
+  const crsParam = arrivals ? 'destination_crs' : 'origin_crs';
+  return `<a href="/plus/?utm_source=rtt&amp;utm_medium=web&amp;utm_content=link&amp;${crsParam}=${encodeURIComponent(crs)}" class="service ticket-upsell"><div class="time"><icon class="glyphicons glyphicons-ticket"></icon></div><div class="upsell-text">Buy tickets from ${escapeHtml(name)}<span class="show-for-medium"> through JJTrains Tickets, our ticket portal</span></div></a>`;
+}
+
 function renderNreBoardPage({ crs, direction, detailed, board }) {
   const arrivals = direction === 'arrivals';
+  const tpl = loadFallbackShell(arrivals ? 'simple-LBG-arrivals.html' : 'simple-LBG.html');
   const name = stationDisplayName(crs, board.stationName);
   const boardLabel = arrivals ? 'Live Arrivals' : 'Live Departures';
   const pageTitle = `${name} ${boardLabel} & Train Times | JJTrains`;
+  const description = `Live ${arrivals ? 'arrivals' : 'departures'} from ${name}, with early platform information, train lengths and disruption info. Train times and running information from JJTrains.`;
   const simpleHref = `/search/simple/gb-nr:${crs}${arrivals ? '/arrivals' : ''}`;
   const detailedHref = `/search/detailed/gb-nr:${crs}${arrivals ? '/arrivals' : ''}`;
   const boardBase = detailed ? '/search/detailed' : '/search/simple';
@@ -1344,51 +1395,38 @@ function renderNreBoardPage({ crs, direction, detailed, board }) {
   const toggleView = detailed
     ? `<a href="${simpleHref}">Simple</a><div class="active">Detailed</div>`
     : `<div class="active">Simple</div><a href="${detailedHref}">Detailed</a>`;
-  const messages = board.messages
-    .map((m) => `<p>${m.severity ? `<strong>${escapeHtml(m.severity)}:</strong> ` : ''}${escapeHtml(m.text)}</p>`)
-    .join('');
-  const rows = board.services.map((svc) => nreRowHtml(svc, direction)).join('');
-  const updated = ukHHMM(board.generatedAt);
-  const meta = `Live board via National Rail Enquiries${updated ? ` · updated ${updated}` : ''}${board.services.length ? ` · next ${board.services.length} services` : ''}`;
-  // NRE's board is a summary list; keep the card rows and their stylesheet
-  // scope (body#search_simple) for detailed requests too, so the fallback
-  // never renders detailed-table CSS against card markup.
-  const bodyClass = `simple search panels${arrivals ? ' arrivals' : ''}`;
-  const bodyId = 'search_simple';
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>${escapeHtml(pageTitle)}</title>
-<meta name="description" content="${escapeHtml(`${boardLabel} from ${name} with live times, expected platforms and disruption information.`)}">
-<link rel="stylesheet" href="/assets/css/app-19e7277c.css">
-${NRE_FALLBACK_STYLE}
-</head>
-<body class="${bodyClass}" id="${bodyId}">
-${fallbackTopBar(crs)}
-<main>
-  <div class="grid-container">
-    <div class="panelcontainer small-right">
-      <div class="panel large">
-        <div class="header-view">
-          <div class="header-text"><h3>${escapeHtml(name)} <small>${boardLabel}</small></h3></div>
-          <div class="toggle-box">
-            <div class="toggle">${toggleDirection}</div>
-            <div class="toggle">${toggleView}</div>
-          </div>
-        </div>
-        ${messages ? `<div class="callout warning nre-messages">${messages}</div>` : ''}
-        <div class="callout condensed">
-          ${rows ? `<div class="servicelist">${rows}</div>` : `<p class="nre-board-empty">No live ${arrivals ? 'arrivals' : 'departures'} showing for ${escapeHtml(name)} right now. Try the <a href="${simpleHref}">board again</a> in a minute.</p>`}
-        </div>
-        <p class="nre-board-meta">${escapeHtml(meta)}. <a href="/">Search another station</a></p>
-      </div>
-    </div>
+  const headerHtml = `<div class="header-view">
+  <div class="header-text">
+    <h3>
+      ${escapeHtml(name)}
+      <small>${boardLabel}</small>
+    </h3>
   </div>
-</main>
-</body>
-</html>`;
+  <div class="toggle-box">
+    <div class="toggle">${toggleDirection}</div>
+    <div class="toggle">${toggleView}</div>
+  </div>
+</div>`;
+  const rows = board.services.map((svc) => nreRowHtml(svc, direction)).join('');
+  const inner = boardUpsellHtml(name, crs, arrivals) + (rows || `<p class="nre-board-empty">No live ${arrivals ? 'arrivals' : 'departures'} showing for ${escapeHtml(name)} right now. Try the <a href="${simpleHref}">board again</a> in a minute.</p>`);
+  let out = retargetShellHead(tpl, { title: pageTitle, description, canonicalPath: detailed ? detailedHref : simpleHref });
+  out = out.replace(/<body\b[^>]*>/i, `<body class="simple search panels${arrivals ? ' arrivals' : ''}" id="search_simple">`);
+  const headerIdx = out.indexOf('<div class="header-view">');
+  if (headerIdx < 0) throw new Error('board shell header-view missing');
+  out = replaceOuterDiv(out, headerIdx, headerHtml);
+  const messagesHtml = board.messages.map((m) => `<p>${m.severity ? `<strong>${escapeHtml(m.severity)}:</strong> ` : ''}${escapeHtml(m.text)}</p>`).join('');
+  if (messagesHtml) {
+    const marker = '<div class="callout condensed">';
+    const mi = out.indexOf(marker);
+    if (mi >= 0) out = out.slice(0, mi) + `<div class="callout warning nre-messages">${messagesHtml}</div>\n` + out.slice(mi);
+  }
+  const slIdx = out.indexOf('<div class="servicelist">');
+  const slClose = slIdx >= 0 ? findMatchingDivClose(out, slIdx) : null;
+  if (!slClose) throw new Error('board shell servicelist missing');
+  const slOpenEnd = out.indexOf('>', slIdx) + 1;
+  out = out.slice(0, slOpenEnd) + inner + out.slice(slClose.start);
+  out = out.replace(/(<input\b[^>]*\bname="location"[^>]*\bvalue=")[^"]*(")/i, (all, pre, post) => `${pre}${escapeHtml(name)}${post}`);
+  return out;
 }
 
 // --- Traksy train-sheet fallback for /service/... ----------------------------
@@ -1402,13 +1440,36 @@ function splitTraksyTimeCell(cell) {
   return { realtime, wtt };
 }
 
-function traksyDelayText(code) {
+function parseTraksyDelayCode(code) {
   const c = String(code || '').trim();
-  if (!c) return '';
-  if (/^OT$/i.test(c)) return 'On time';
+  if (!c) return { kind: '', display: '', minutes: 0 };
+  if (/^OT$/i.test(c)) return { kind: 'nil', display: '', minutes: 0 };
   const m = c.match(/^(\d+)(½)?([EL])$/i);
-  if (m) return `${m[1]}${m[2] || ''} min ${m[3].toUpperCase() === 'E' ? 'early' : 'late'}`;
-  return c;
+  if (m) {
+    const late = m[3].toUpperCase() === 'L';
+    const half = m[2] || '';
+    return {
+      kind: late ? 'late' : 'early',
+      display: `${late ? '+' : '-'}${m[1]}${half}`,
+      minutes: (late ? 1 : -1) * (Number(m[1]) + (half ? 0.5 : 0)),
+    };
+  }
+  return { kind: '', display: c, minutes: 0 };
+}
+
+function shiftUkTime(raw, minutes) {
+  const text = String(raw || '').trim();
+  const m = text.match(/^(\d{1,2}):(\d{2})/);
+  if (!m) return text;
+  let total = Number(m[1]) * 60 + Number(m[2]) + Math.round(minutes);
+  total = ((total % 1440) + 1440) % 1440;
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function stationNameForCrs(crs) {
+  if (!crs) return '';
+  const hit = stations.find((s) => s.crs === crs);
+  return hit ? cleanStationLabel(hit.description || hit.name || '') : '';
 }
 
 function parseTraksyTrainPage(html, uid, date) {
@@ -1435,6 +1496,7 @@ function parseTraksyTrainPage(html, uid, date) {
     if (cells.length < 6) continue;
     const name = plainText(cells[0]);
     if (!name) continue;
+    const crsMatch = cells[0].match(/\/stations\/gb\/([A-Z0-9]{3})#/i);
     const platform = plainText((cells[1].match(/<span class="plat">([\s\S]*?)<\/span>/i) || [])[1] || '');
     const pathCode = plainText((cells[1].match(/<span class="wtt">([\s\S]*?)<\/span>/i) || [])[1] || '');
     const arriveParts = splitTraksyTimeCell(cells[2]);
@@ -1449,14 +1511,15 @@ function parseTraksyTrainPage(html, uid, date) {
       pass,
       current: /\bcurrent\b/i.test(m[2] || ''),
       name,
+      crs: crsMatch ? crsMatch[1].toUpperCase() : '',
       platform,
       pathCode,
       arr,
       arrWtt: arriveParts.realtime ? arriveParts.wtt : '',
       dep,
       depWtt: departParts.realtime ? departParts.wtt : '',
-      arrDelay: traksyDelayText(arriveDelay),
-      depDelay: traksyDelayText(departDelay),
+      arrDelay: arriveDelay.trim(),
+      depDelay: departDelay.trim(),
       passCell,
     });
   }
@@ -1513,65 +1576,135 @@ async function getTraksyTrain(uid, date) {
   }
 }
 
+const SVC_TITLEROWS_HTML = `<div class="titlerow">
+  <div class="location"></div>
+  <div class="platform"></div>
+  <div class="gbtt title">GBTT</div>
+  <div class="wtt title">WTT</div>
+  <div class="realtime title"><span class="hide-for-medium">RTT</span><span class="show-for-medium">Realtime</span></div>
+  <div class="route title">Route</div>
+</div>
+<div class="titlerow">
+  <div class="location">Location</div>
+  <div class="platform">Pl</div>
+  <div class="gbtt"><div class="arr">Arr</div><div class="dep">Dep</div></div>
+  <div class="wtt"><div class="arr">Arr</div><div class="dep">Dep</div></div>
+  <div class="realtime"><div class="arr">Arr</div><div class="dep">Dep</div></div>
+  <div class="delay">Dly</div>
+  <div class="route"><div class="path">Path</div><div class="line">Line</div></div>
+</div>`;
+
+function traksyServiceRow(stop, date, fallbackTime) {
+  const arrDelay = parseTraksyDelayCode(stop.arrDelay);
+  const depDelay = parseTraksyDelayCode(stop.depDelay);
+  const delayInfo = depDelay.kind ? depDelay : arrDelay;
+  const actual = stop.current || Boolean(stop.arrDelay || stop.depDelay);
+  const fullName = stop.crs ? stationNameForCrs(stop.crs) : '';
+  const label = fullName ? `${fullName} [${stop.crs}]` : stop.name;
+  const hhmm = String(stop.dep || stop.arr || fallbackTime || '').replace(':', '').replace('½', '');
+  const nameHtml = stop.crs
+    ? `<a href="/search/detailed/gb-nr:${stop.crs}/${date}${hhmm ? '/' + hhmm : ''}" class="name" rel="nofollow">${escapeHtml(label)}</a>`
+    : `<span class="name">${escapeHtml(label)}</span>`;
+  const platformHtml = stop.platform
+    ? `<div class="platform c ${actual ? 'act' : 'exp'} ">${escapeHtml(stop.platform)}</div>`
+    : '<div class="platform"></div>';
+  const delayHtml = delayInfo.kind
+    ? `<div class="delay ${delayInfo.kind}">${escapeHtml(delayInfo.display)}</div>`
+    : '<div class="delay"></div>';
+  const routeHtml = `<div class="route"><div class="path">${escapeHtml(stop.pathCode || '')}</div><div class="line"></div></div>`;
+  if (stop.pass) {
+    const wttArr = stop.arrWtt || stop.arr || '';
+    const wttDep = stop.depWtt || stop.dep || wttArr;
+    return `<div class="location pass "><div class="location">${nameHtml}</div><div class="platform"></div><div class="gbtt"><div class="arr h "></div><div class="dep h "></div></div><div class="wtt"><div class="arr">${escapeHtml(wttArr)}</div><div class="dep">${escapeHtml(wttDep)}</div></div><div class="realtime"><div class="arr"><span class="pass">pass</span></div><div class="dep"><span class="pass">pass</span></div></div>${delayHtml}${routeHtml}</div>`;
+  }
+  const gbttArr = stop.arr || '';
+  const gbttDep = stop.dep || '';
+  const wttArr = stop.arrWtt || gbttArr;
+  const wttDep = stop.depWtt || gbttDep;
+  const rtArr = gbttArr ? shiftUkTime(gbttArr, arrDelay.minutes) : '';
+  const rtDep = gbttDep ? shiftUkTime(gbttDep, depDelay.minutes) : '';
+  const rtCls = actual ? 'rt act' : 'exp';
+  const rtCell = (dir, value) => (value
+    ? `<div class="${dir} ${rtCls}"><span>${escapeHtml(value)}</span></div>`
+    : `<div class="${dir}"></div>`);
+  return `<div class="location call public "><div class="location">${nameHtml}</div>${platformHtml}<div class="gbtt"><div class="arr h${gbttArr ? ' c' : ' '}">${escapeHtml(gbttArr)}</div><div class="dep h${gbttDep ? ' c' : ' '}">${escapeHtml(gbttDep)}</div></div><div class="wtt"><div class="arr">${escapeHtml(wttArr)}</div><div class="dep">${escapeHtml(wttDep)}</div></div><div class="realtime">${rtCell('arr', rtArr)}${rtCell('dep', rtDep)}</div>${delayHtml}${routeHtml}</div>`;
+}
+
 function renderTraksyServicePage({ uid, date, parsed, backHref }) {
-  const headcode = parsed.headcode || uid.toUpperCase();
-  const routeTitle = [parsed.from, parsed.to].filter(Boolean).join(' to ') || headcode;
-  const pageTitle = `${headcode}${parsed.departTime ? ' ' + parsed.departTime : ''} ${routeTitle}${parsed.operator ? ' | ' + parsed.operator : ''} | JJTrains`;
+  const tpl = loadFallbackShell('service-Y20544.html');
+  const uidClean = uid.replace(/^gb-nr:/i, '').toUpperCase();
+  const headcode = parsed.headcode || uidClean;
+  const departTime = parsed.departTime || '';
+  const from = parsed.from || '';
+  const to = parsed.to || '';
+  const routeTitle = [from, to].filter(Boolean).join(' to ') || headcode;
   const dateLabel = ukDateLabel(date);
-  const encodedUid = encodeURIComponent(`gb-nr:${uid.toUpperCase()}`);
-  const mapHref = `/traksy?headcode=${encodeURIComponent(headcode)}&uid=${encodeURIComponent(uid.toUpperCase())}&date=${encodeURIComponent(date)}`;
-  const rows = parsed.stops.map((stop) => {
-    const timeCell = (value, wtt) => `${escapeHtml(value || '')}${wtt && wtt !== value ? `<span class="nre-wtt">${escapeHtml(wtt)}</span>` : ''}`;
-    if (stop.pass) {
-      return `<tr class="nre-pass${stop.current ? ' nre-current' : ''}"><td class="nre-stop">${escapeHtml(stop.name)}</td><td>${escapeHtml(stop.platform || stop.pathCode || '')}</td><td>${timeCell(stop.arr, stop.arrWtt)}</td><td>${timeCell(stop.dep, stop.depWtt)}</td><td>Pass</td></tr>`;
+  const pageTitle = `${headcode}${departTime ? ' ' + departTime : ''} ${routeTitle} on ${dateLabel} | JJTrains`;
+  const description = `Real-time running for ${headcode}${departTime ? ' ' + departTime : ''} departure from ${from} to ${to} on ${dateLabel}. Timings, platforms and delays from JJTrains.`;
+  const servicePath = `gb-nr:${uidClean}`;
+  const mapHref = `/traksy?headcode=${encodeURIComponent(headcode)}&uid=${encodeURIComponent(uidClean)}&date=${encodeURIComponent(date)}`;
+  const today = ukToday();
+  const whenLabel = date === today ? 'Departing today' : date > today ? `Departing on ${dateLabel}` : `Departed on ${dateLabel}`;
+  let out = retargetShellHead(tpl, {
+    title: pageTitle,
+    description,
+    canonicalPath: `/service/${servicePath}/${date}`,
+  });
+  out = out.replace(/<body\b[^>]*>/i, '<body class="train detail panels pax rt" id="train_detailed">');
+  const dgIdx = out.indexOf('id="traindiagram-parent-container"');
+  if (dgIdx >= 0) {
+    const gridStart = out.lastIndexOf('<div class="grid-container">', dgIdx);
+    if (gridStart >= 0) {
+      const close = findMatchingDivClose(out, gridStart);
+      if (close) out = out.slice(0, gridStart) + out.slice(close.end);
     }
-    const delayLabel = stop.depDelay || stop.arrDelay || '';
-    const delayCls = /late/i.test(delayLabel) ? ' class="nre-late"' : /early/i.test(delayLabel) ? ' class="nre-early"' : '';
-    return `<tr class="nre-stop${stop.current ? ' nre-current' : ''}"><td class="nre-stop">${escapeHtml(stop.name)}</td><td>${escapeHtml(stop.platform)}</td><td>${timeCell(stop.arr, stop.arrWtt)}</td><td>${timeCell(stop.dep, stop.depWtt)}</td><td${delayCls}>${escapeHtml(delayLabel)}</td></tr>`;
-  }).join('');
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>${escapeHtml(pageTitle)}</title>
-<meta name="description" content="${escapeHtml(`Schedule and live times for ${headcode} ${routeTitle} on ${dateLabel}.`)}">
-<link rel="stylesheet" href="/assets/css/app-19e7277c.css">
-${NRE_FALLBACK_STYLE}
-</head>
-<body class="train detail panels" id="train_detailed">
-${fallbackTopBar('')}
-<main>
-  <div class="grid-container">
-    <div id="servicetitle">
-      <div><h3>
-        <div class="header" role="text">${escapeHtml(headcode)} ${escapeHtml(parsed.departTime)} ${escapeHtml(parsed.from)} <small>to</small> ${escapeHtml(parsed.to)}</div>
-        <small>${escapeHtml(dateLabel)}</small>
-      </h3></div>
-      <div class="toc h3" role="text"><small class="show-for-medium">operated by</small><div>${escapeHtml(parsed.operator || 'Train operator')}</div></div>
+  }
+  const titleHtml = `<div id="servicetitle">
+  <div><h3>
+    <div class="header" role="text">${escapeHtml(headcode)}${departTime ? ' ' + escapeHtml(departTime) : ''} ${escapeHtml(from)}${to ? ` <small>to</small> ${escapeHtml(to)}` : ''}</div><small>${escapeHtml(whenLabel)}</small>
+  </h3></div>
+  <div class="toc h3" role="text"><small class="show-for-medium">operated by</small><div>${escapeHtml(parsed.operator || 'Train operator')}</div></div>
+</div>`;
+  const titleIdx = out.indexOf('<div id="servicetitle">');
+  if (titleIdx < 0) throw new Error('service shell servicetitle missing');
+  out = replaceOuterDiv(out, titleIdx, titleHtml);
+  const rows = parsed.stops.map((stop) => traksyServiceRow(stop, date, departTime)).join('');
+  const infoPanels = `<div class="callout infopanel"><ul>
+  <li><i class="glyphicons glyphicons-database"></i>UID ${escapeHtml(uidClean)}, identity ${escapeHtml(headcode)}<br>Schedule from the Traksy train sheet</li>
+  <li><i class="glyphicons glyphicons-calendar"></i>${escapeHtml(dateLabel)}</li>
+  <li><i class="glyphicons glyphicons-folder-open"></i>${parsed.stops.length} timing points</li>
+</ul></div>
+<div class="callout infopanel"><ul>
+  <li><i class="glyphicons glyphicons-train"></i>${escapeHtml(parsed.operator || 'Train operator')}</li>
+  ${departTime || from ? `<li><i class="glyphicons glyphicons-clock"></i>${departTime ? `Departs ${escapeHtml(departTime)}` : ''}${from ? `${departTime ? ' from ' : ''}${escapeHtml(from)}` : ''}</li>` : ''}
+  <li><i class="glyphicons glyphicons-user"></i>Live running via Traksy</li>
+</ul></div>
+<div class="callout infopanel nre-svc-menu"><div class="nre-svc-actions">
+  <a class="button" href="${mapHref}">Live map on Traksy</a>
+  ${backHref ? `<a class="button secondary" href="${escapeHtml(backHref)}">Back to board</a>` : '<a class="button secondary" href="/search/">Search stations</a>'}
+  <a class="button secondary" href="/service/${servicePath}/${encodeURIComponent(date)}/detailed">Retry full service view</a>
+</div></div>`;
+  const paneGridHtml = `<div class="grid-container">
+  <div class="panelcontainer">
+    <div id="menu" class="panel small detail-info">
+      ${infoPanels}
     </div>
-  </div>
-  <div class="grid-container">
-    <div class="panelcontainer">
-      <div class="panel large">
-        <p class="nre-svc-actions">
-          <a class="button" href="${mapHref}">Live map on Traksy</a>
-          ${backHref ? `<a class="button secondary" href="${escapeHtml(backHref)}">Back to board</a>` : '<a class="button secondary" href="/search/">Search stations</a>'}
-          <a class="button secondary" href="/service/${encodedUid}/${encodeURIComponent(date)}/detailed">Retry full service view</a>
-        </p>
-        <div class="nre-svc-scroll">
-          <table class="nre-svc-table">
-            <thead><tr><th>Calling point</th><th>Plat</th><th>Arr</th><th>Dep</th><th>Running</th></tr></thead>
-            <tbody>${rows}</tbody>
-          </table>
+    <div class="panel large" id="detailpane">
+      <div class="callout service">
+        <div class="locationlist">
+          ${SVC_TITLEROWS_HTML}
+          ${rows}
         </div>
-        <p class="nre-board-meta">Schedule and running times via Traksy${parsed.stops.some((s) => s.current) ? ' · bold row marks the last reported position' : ''}. <a href="/traksy">Open the live map</a></p>
+        <div class="alter-type"><a href="/service/${servicePath}/${date}" class="button secondary hollow">Go to simple version</a></div>
       </div>
     </div>
   </div>
-</main>
-</body>
-</html>`;
+</div>`;
+  const menuIdx = out.indexOf('id="menu"');
+  const paneGridStart = menuIdx >= 0 ? out.lastIndexOf('<div class="grid-container">', menuIdx) : -1;
+  if (paneGridStart < 0) throw new Error('service shell pane grid missing');
+  out = replaceOuterDiv(out, paneGridStart, paneGridHtml);
+  return out;
 }
 
 function safeBoardBackHref(req) {
