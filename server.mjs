@@ -23,6 +23,11 @@ const HOST = process.env.HOST || '0.0.0.0';
 const PAGE_TTL_MS = Number(process.env.RTT_PAGE_TTL_MS || 10 * 60 * 1000);
 const MAX_CAPTURES = 2;
 const CAPTURE_TIMEOUT_MS = 45000;
+// A challenge page that never resolves within this window means the host's IP
+// is stuck at Turnstile; stop the capture early and let the fallback answer.
+const CAPTURE_STALL_MS = Number(process.env.RTT_CAPTURE_STALL_MS || 9000);
+const CAPTURE_BREAKER_MS = Number(process.env.RTT_CAPTURE_BREAKER_MS || 2 * 60 * 1000);
+const CAPTURE_DISABLED = process.env.RTT_CAPTURE_DISABLED === '1';
 const CAPTURE_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36';
 const CAPTURE_PROFILE_DIR = path.join(CACHE_DIR, 'chrome-profiles');
 const TRAKSY_ORIGIN = 'https://traksy.uk';
@@ -679,9 +684,22 @@ async function serveAsset(req, res, pathname) {
 const captureFreeSlots = Array.from({ length: MAX_CAPTURES }, (_, i) => i);
 const captureWaiters = [];
 const inFlightCaptures = new Map();
+let capturePausedUntil = CAPTURE_DISABLED ? Infinity : 0;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function capturePauseReason() {
+  if (CAPTURE_DISABLED) return 'live capture disabled by RTT_CAPTURE_DISABLED';
+  const waitSec = Math.max(0, Math.ceil((capturePausedUntil - Date.now()) / 1000));
+  return `live capture paused for ${waitSec}s after recent bot-check stall`;
+}
+
+function capturePausedError() {
+  const err = new Error(capturePauseReason());
+  err.paused = true;
+  return err;
 }
 
 function acquireCaptureSlot() {
@@ -917,6 +935,7 @@ async function dumpLiveDom(liveUrl, slot) {
     let lastSignature = '';
     let stableSince = 0;
     let settledSince = 0;
+    let challengeSince = 0;
 
     while (Date.now() < deadline - 3500) {
       await sleep(250);
@@ -936,8 +955,18 @@ async function dumpLiveDom(liveUrl, slot) {
         lastSignature = '';
         stableSince = 0;
         settledSince = 0;
+        if (state.challenge) {
+          const now = Date.now();
+          if (!challengeSince) challengeSince = now;
+          if (now - challengeSince >= CAPTURE_STALL_MS) {
+            throw new Error(`bot check stalled for ${now - challengeSince}ms (title="${state.title}" url="${state.href}")`);
+          }
+        } else {
+          challengeSince = 0;
+        }
         continue;
       }
+      challengeSince = 0;
       const now = Date.now();
       if (!settledSince) settledSince = now;
       const signature = `${state.href}|${state.length}|${state.title}`;
@@ -994,6 +1023,7 @@ function startCapture(target, liveUrl, paths) {
   let promise = inFlightCaptures.get(paths.key);
   if (promise) return promise;
   promise = (async () => {
+    if (Date.now() < capturePausedUntil) throw capturePausedError();
     const slot = await acquireCaptureSlot();
     try {
       const raw = await dumpLiveDom(liveUrl, slot);
@@ -1003,6 +1033,12 @@ function startCapture(target, liveUrl, paths) {
       writeFileAtomic(paths.html, html);
       writeFileAtomic(paths.meta, JSON.stringify({ url: liveUrl, capturedAt: new Date().toISOString() }, null, 2));
       return html;
+    } catch (err) {
+      if (/stalled|timed out|interstitial/i.test(err.message)) {
+        capturePausedUntil = Math.max(capturePausedUntil, Date.now() + CAPTURE_BREAKER_MS);
+        console.warn(`[capture] pausing live capture for ${Math.round(CAPTURE_BREAKER_MS / 1000)}s after: ${err.message}`);
+      }
+      throw err;
     } finally {
       releaseCaptureSlot(slot);
     }
@@ -1038,8 +1074,9 @@ async function getLivePage(target, maxAgeMs = PAGE_TTL_MS, options = {}) {
   // it. Only a page with no cache entry (or a caller that asks to wait) blocks
   // on headless Chrome.
   if (cachedHtml !== null && !options.waitForFresh) {
-    if (!inFlightCaptures.has(paths.key)) {
+    if (!inFlightCaptures.has(paths.key) && Date.now() >= capturePausedUntil) {
       startCapture(target, liveUrl, paths).catch((err) => {
+        if (err.paused) return;
         console.warn(`[capture] background refresh failed for ${liveUrl} (${err.message}); keeping stale cache`);
       });
     }
@@ -1051,12 +1088,502 @@ async function getLivePage(target, maxAgeMs = PAGE_TTL_MS, options = {}) {
     const html = await promise;
     return { html, source: 'live-capture', ageMs: 0 };
   } catch (err) {
+    if (err.paused) throw err;
     if (cachedHtml !== null) {
       console.warn(`[capture] failed for ${liveUrl} (${err.message}); serving stale cache`);
       return { html: cachedHtml, source: 'live-stale', ageMs: Math.round(cacheAge) };
     }
     throw err;
   }
+}
+
+// --- National Rail live-board fallback ---------------------------------------
+// Realtime Trains fronts its pages with a Cloudflare Turnstile check that
+// datacenter hosts cannot clear. When live capture is paused or fails, station
+// boards come from National Rail's server-rendered live boards instead (their
+// __NEXT_DATA__ payload carries the full board: times, expected platform,
+// operator, delay reasons). NRE's trainUid is the same service UID RTT and
+// Traksy use, so rows link straight to /service/gb-nr:<uid>/<date>; when that
+// route is captured too, the service page falls back to Traksy's train sheet.
+
+const NRE_ORIGIN = 'https://www.nationalrail.co.uk';
+const NRE_BOARD_TTL_MS = Number(process.env.RTT_NRE_TTL_MS || 60 * 1000);
+const NRE_FETCH_TIMEOUT_MS = 15000;
+const TRAKSY_TRAIN_TTL_MS = 60 * 1000;
+const nreBoardCache = new Map();
+const nreBoardInFlight = new Map();
+const traksyTrainCache = new Map();
+const traksyTrainInFlight = new Map();
+
+const ukTimeFmt = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const ukDateFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit' });
+const ukDateLabelFmt = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' });
+
+function ukHHMM(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  try { return ukTimeFmt.format(d); } catch { return d.toISOString().slice(11, 16); }
+}
+
+function ukDateOf(iso) {
+  if (!iso) return ukToday();
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return ukToday();
+  try { return ukDateFmt.format(d); } catch { return d.toISOString().slice(0, 10); }
+}
+
+function ukDateLabel(date) {
+  const d = new Date(`${date}T12:00:00Z`);
+  if (Number.isNaN(d.getTime())) return date;
+  try { return ukDateLabelFmt.format(d); } catch { return date; }
+}
+
+function plainText(html) {
+  return decodeEntitiesLite(String(html || '').replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+}
+
+function stationDisplayName(crs, fallback) {
+  if (fallback) return fallback;
+  const hit = stations.find((s) => s.crs === crs);
+  if (!hit) return crs;
+  return cleanStationLabel(hit.description || hit.name || crs);
+}
+
+function normalizeNreService(svc, direction) {
+  const primary = direction === 'arrivals' ? (svc.arrivalInfo || svc.departureInfo) : (svc.departureInfo || svc.arrivalInfo);
+  const jd = svc.journeyDetails || {};
+  const fallbackInfo = direction === 'arrivals' ? jd.arrivalInfo : jd.departureInfo;
+  const timing = primary || fallbackInfo || {};
+  const schedIso = timing.scheduled || null;
+  const estIso = timing.estimated || null;
+  const actIso = timing.actual || null;
+  const status = svc.status || {};
+  const origin = Array.isArray(svc.origin) ? svc.origin[0] : null;
+  const destination = Array.isArray(svc.destination) ? svc.destination[0] : null;
+  const trainUid = String(svc.trainUid || '').trim().toUpperCase();
+  return {
+    trainUid,
+    rid: String(svc.rid || ''),
+    operator: (svc.operator && svc.operator.name) || '',
+    originName: (origin && origin.locationName) || '',
+    destinationName: (destination && destination.locationName) || '',
+    destinationVia: String((destination && destination.via) || '').replace(/^via\s+/i, ''),
+    platform: svc.platform == null ? '' : String(svc.platform).trim(),
+    cancelled: Boolean(svc.isCancelled) || status.status === 'Cancelled',
+    statusCode: status.status || '',
+    cancelReason: (status.cancel && status.cancel.description) || '',
+    schedIso,
+    estIso,
+    actIso,
+    sched: ukHHMM(schedIso),
+    est: ukHHMM(estIso),
+    act: ukHHMM(actIso),
+    date: ukDateOf(schedIso),
+    stops: Number.isFinite(jd.stops) ? jd.stops : null,
+  };
+}
+
+function normalizeNreBoard(fr, crs, direction) {
+  const raw = Array.isArray(fr.services) ? fr.services : [];
+  return {
+    crs,
+    direction,
+    stationName: (fr.departureStation && fr.departureStation.locationName) || '',
+    generatedAt: fr.generatedAt || '',
+    messages: (Array.isArray(fr.nrccMessages) ? fr.nrccMessages : [])
+      .map((m) => ({ severity: String((m && m.severity) || ''), text: plainText(m && m.message) }))
+      .filter((m) => m.text),
+    services: raw.map((svc) => normalizeNreService(svc, direction)).filter((svc) => svc.sched || svc.trainUid),
+  };
+}
+
+async function fetchNreBoard(crs, direction) {
+  const url = `${NRE_ORIGIN}/live-trains/${direction === 'arrivals' ? 'arrivals' : 'departures'}/${encodeURIComponent(crs)}/`;
+  const res = await fetch(url, {
+    headers: {
+      'user-agent': CAPTURE_UA,
+      accept: 'text/html,application/xhtml+xml',
+      'accept-language': 'en-GB,en;q=0.9',
+    },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(NRE_FETCH_TIMEOUT_MS),
+  });
+  if (!res.ok) throw new Error(`NRE board HTTP ${res.status}`);
+  const html = await res.text();
+  const m = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/i);
+  if (!m) throw new Error('NRE board payload missing');
+  let data;
+  try { data = JSON.parse(m[1]); } catch { throw new Error('NRE board payload unreadable'); }
+  const fr = data && data.props && data.props.pageProps && data.props.pageProps.fetchResults;
+  if (!fr || !Array.isArray(fr.services)) throw new Error('NRE board payload empty');
+  return normalizeNreBoard(fr, crs, direction);
+}
+
+async function getNreBoard(crs, direction) {
+  const key = `${crs}|${direction}`;
+  const now = Date.now();
+  const hit = nreBoardCache.get(key);
+  if (hit && hit.expires > now) return { board: hit.board, source: 'nre-live', ageMs: now - hit.fetchedAt };
+  let pending = nreBoardInFlight.get(key);
+  if (!pending) {
+    pending = fetchNreBoard(crs, direction);
+    nreBoardInFlight.set(key, pending);
+  }
+  try {
+    const board = await pending;
+    const fetchedAt = Date.now();
+    nreBoardCache.set(key, { board, fetchedAt, expires: fetchedAt + NRE_BOARD_TTL_MS });
+    if (nreBoardCache.size > 120) nreBoardCache.delete(nreBoardCache.keys().next().value);
+    return { board, source: 'nre-live', ageMs: 0 };
+  } catch (err) {
+    if (hit) {
+      console.warn(`[nre] board fetch failed for ${key} (${err.message}); serving stale board`);
+      return { board: hit.board, source: 'nre-stale', ageMs: Date.now() - hit.fetchedAt };
+    }
+    throw err;
+  } finally {
+    if (nreBoardInFlight.get(key) === pending) nreBoardInFlight.delete(key);
+  }
+}
+
+const NRE_FALLBACK_STYLE = `<style id="nre-fallback-style">
+  .nre-board-meta{margin:1rem 0 0;font-size:.82rem;line-height:1.5;opacity:.78}
+  .nre-board-meta a{color:inherit;text-decoration:underline}
+  .nre-board-empty{padding:1rem;margin:0}
+  .callout.nre-messages{margin:0 0 .75rem}
+  .callout.nre-messages p{margin:0 0 .35rem;font-size:.9rem;line-height:1.45}
+  .callout.nre-messages p:last-child{margin-bottom:0}
+  .nre-svc-actions{display:flex;flex-wrap:wrap;gap:.5rem;margin:0 0 1rem}
+  .nre-svc-actions .button{margin:0}
+  .nre-svc-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+  table.nre-svc-table{width:100%;border-collapse:collapse;font-size:.88rem;line-height:1.35}
+  table.nre-svc-table th,table.nre-svc-table td{padding:.42rem .45rem;border-bottom:1px solid rgba(128,128,128,.28);text-align:left;vertical-align:top;white-space:nowrap}
+  table.nre-svc-table th{font-size:.7rem;letter-spacing:.06em;text-transform:uppercase;opacity:.7}
+  table.nre-svc-table td.nre-stop{white-space:normal;min-width:7rem}
+  table.nre-svc-table tr.nre-pass td{opacity:.55;font-size:.8rem}
+  table.nre-svc-table tr.nre-current td{font-weight:700}
+  .nre-wtt{display:block;font-size:.66rem;font-weight:400;opacity:.6}
+  .nre-late{color:#c0392b}
+  .nre-early{color:#1e8449}
+  @media (max-width:39.9375em){
+    table.nre-svc-table{font-size:.8rem}
+    table.nre-svc-table th,table.nre-svc-table td{padding:.38rem .3rem}
+    table.nre-svc-table td.nre-stop{min-width:6.25rem}
+  }
+</style>`;
+
+function fallbackTopBar(crs) {
+  const links = [
+    '<li><a href="/search/">Search</a></li>',
+    crs ? `<li><a href="/search/simple/gb-nr:${crs}">Departures</a></li>` : '',
+    crs ? `<li><a href="/search/simple/gb-nr:${crs}/arrivals">Arrivals</a></li>` : '',
+    '<li><a href="/traksy">Traksy map</a></li>',
+  ].filter(Boolean).join('');
+  return `<div class="top-bar-container">
+  <div class="row column">
+    <div class="top-bar">
+      <div class="top-bar-title">
+        <div class="logo-container">
+          <a href="/"><div class="logo" aria-label="JJTrains"></div></a>
+        </div>
+      </div>
+      <div id="top-bar-items">
+        <div class="top-bar-left"><ul class="menu">${links}</ul></div>
+      </div>
+    </div>
+  </div>
+</div>`;
+}
+
+function nreStatusText(svc, direction) {
+  if (svc.cancelled) {
+    const reason = svc.cancelReason.replace(/\.$/, '').trim();
+    return reason ? `Cancelled (${reason})` : 'Cancelled';
+  }
+  const doneVerb = direction === 'arrivals' ? 'Arrived' : 'Departed';
+  if (svc.act) return `${doneVerb} at ${svc.act}`;
+  const schedMs = svc.schedIso ? Date.parse(svc.schedIso) : NaN;
+  const estMs = svc.estIso ? Date.parse(svc.estIso) : NaN;
+  if (svc.est && Number.isFinite(estMs)) {
+    const deltaMin = Number.isFinite(schedMs) ? Math.round((estMs - schedMs) / 60000) : 0;
+    if (deltaMin !== 0) return `Expected at ${svc.est}`;
+    return 'On time';
+  }
+  if (svc.statusCode === 'Late') return 'Delayed';
+  return 'On time';
+}
+
+function nreRowHtml(svc, direction) {
+  const mainName = direction === 'arrivals' ? (svc.originName || '') : (svc.destinationName || '');
+  const via = direction === 'arrivals' ? '' : (svc.destinationVia || '');
+  const seclineBits = [svc.operator || 'Train service'];
+  if (via) seclineBits.push(`via ${via}`);
+  let platformHtml;
+  if (svc.cancelled) {
+    platformHtml = '<div class="platform"><i class="glyphicons glyphicons-triangle-alert"></i></div>';
+  } else {
+    platformHtml = `<div class="platform c"><span class="${svc.act ? 'a' : 'ex'} ">${escapeHtml(svc.platform)}</span></div>`;
+  }
+  const href = svc.trainUid ? `/service/gb-nr:${encodeURIComponent(svc.trainUid)}/${svc.date}` : '/search/';
+  const timeLabel = svc.sched.replace(':', '');
+  return `<a class="service ${svc.cancelled ? 'cancelled' : ''}" href="${href}"><div class="time">${escapeHtml(timeLabel)}</div><div class="notion"></div><div class="location"><span>${escapeHtml(mainName || 'Service')}</span><div class="addl">${escapeHtml(nreStatusText(svc, direction))}<div class="secline">${escapeHtml(seclineBits.join(' · '))}</div></div></div><div class="platformbox">${platformHtml}</div></a>`;
+}
+
+function renderNreBoardPage({ crs, direction, detailed, board }) {
+  const arrivals = direction === 'arrivals';
+  const name = stationDisplayName(crs, board.stationName);
+  const boardLabel = arrivals ? 'Live Arrivals' : 'Live Departures';
+  const pageTitle = `${name} ${boardLabel} & Train Times | JJTrains`;
+  const simpleHref = `/search/simple/gb-nr:${crs}${arrivals ? '/arrivals' : ''}`;
+  const detailedHref = `/search/detailed/gb-nr:${crs}${arrivals ? '/arrivals' : ''}`;
+  const boardBase = detailed ? '/search/detailed' : '/search/simple';
+  const toggleDirection = arrivals
+    ? `<a href="${boardBase}/gb-nr:${crs}">Departures</a><div class="active">Arrivals</div>`
+    : `<div class="active">Departures</div><a href="${boardBase}/gb-nr:${crs}/arrivals">Arrivals</a>`;
+  const toggleView = detailed
+    ? `<a href="${simpleHref}">Simple</a><div class="active">Detailed</div>`
+    : `<div class="active">Simple</div><a href="${detailedHref}">Detailed</a>`;
+  const messages = board.messages
+    .map((m) => `<p>${m.severity ? `<strong>${escapeHtml(m.severity)}:</strong> ` : ''}${escapeHtml(m.text)}</p>`)
+    .join('');
+  const rows = board.services.map((svc) => nreRowHtml(svc, direction)).join('');
+  const updated = ukHHMM(board.generatedAt);
+  const meta = `Live board via National Rail Enquiries${updated ? ` · updated ${updated}` : ''}${board.services.length ? ` · next ${board.services.length} services` : ''}`;
+  // NRE's board is a summary list; keep the card rows and their stylesheet
+  // scope (body#search_simple) for detailed requests too, so the fallback
+  // never renders detailed-table CSS against card markup.
+  const bodyClass = `simple search panels${arrivals ? ' arrivals' : ''}`;
+  const bodyId = 'search_simple';
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>${escapeHtml(pageTitle)}</title>
+<meta name="description" content="${escapeHtml(`${boardLabel} from ${name} with live times, expected platforms and disruption information.`)}">
+<link rel="stylesheet" href="/assets/css/app-19e7277c.css">
+${NRE_FALLBACK_STYLE}
+</head>
+<body class="${bodyClass}" id="${bodyId}">
+${fallbackTopBar(crs)}
+<main>
+  <div class="grid-container">
+    <div class="panelcontainer small-right">
+      <div class="panel large">
+        <div class="header-view">
+          <div class="header-text"><h3>${escapeHtml(name)} <small>${boardLabel}</small></h3></div>
+          <div class="toggle-box">
+            <div class="toggle">${toggleDirection}</div>
+            <div class="toggle">${toggleView}</div>
+          </div>
+        </div>
+        ${messages ? `<div class="callout warning nre-messages">${messages}</div>` : ''}
+        <div class="callout condensed">
+          ${rows ? `<div class="servicelist">${rows}</div>` : `<p class="nre-board-empty">No live ${arrivals ? 'arrivals' : 'departures'} showing for ${escapeHtml(name)} right now. Try the <a href="${simpleHref}">board again</a> in a minute.</p>`}
+        </div>
+        <p class="nre-board-meta">${escapeHtml(meta)}. <a href="/">Search another station</a></p>
+      </div>
+    </div>
+  </div>
+</main>
+</body>
+</html>`;
+}
+
+// --- Traksy train-sheet fallback for /service/... ----------------------------
+
+function splitTraksyTimeCell(cell) {
+  const raw = String(cell || '');
+  const wttMatch = raw.match(/<div class="wtt">([\s\S]*?)<\/div>/i);
+  const wtt = wttMatch ? plainText(wttMatch[1]).replace(/\s+½/g, '½') : '';
+  const rest = raw.replace(/<div class="wtt">[\s\S]*?<\/div>/i, '');
+  const realtime = plainText(rest).replace(/\s+½/g, '½');
+  return { realtime, wtt };
+}
+
+function traksyDelayText(code) {
+  const c = String(code || '').trim();
+  if (!c) return '';
+  if (/^OT$/i.test(c)) return 'On time';
+  const m = c.match(/^(\d+)(½)?([EL])$/i);
+  if (m) return `${m[1]}${m[2] || ''} min ${m[3].toUpperCase() === 'E' ? 'early' : 'late'}`;
+  return c;
+}
+
+function parseTraksyTrainPage(html, uid, date) {
+  const text = String(html || '');
+  const headMatch = text.match(/<h3>\s*<span class="headcode">([^<]*)<\/span>\s*\/\s*<span class="train-uid">([^<]*)<\/span>/i);
+  const headcode = headMatch ? plainText(headMatch[1]).toUpperCase() : '';
+  const h1 = text.match(/<h1 class="train">([\s\S]*?)<\/h1>/i);
+  let departTime = '';
+  let from = '';
+  let to = '';
+  if (h1) {
+    departTime = plainText((h1[1].match(/<span class="train-time">([\s\S]*?)<\/span>/i) || [])[1] || '');
+    from = plainText((h1[1].match(/<span class="from loc">([\s\S]*?)<\/span>/i) || [])[1] || '');
+    to = plainText((h1[1].match(/<span class="to loc">([\s\S]*?)<\/span>/i) || [])[1] || '');
+  }
+  const operator = plainText((text.match(/<div class="operator"[^>]*>([\s\S]*?)<\/div>/i) || [])[1] || '');
+  const stops = [];
+  const tbodyRe = /<tbody class="(stop|pass)([^"]*)">([\s\S]*?)<\/tbody>/gi;
+  let m;
+  while ((m = tbodyRe.exec(text))) {
+    const kind = m[1].toLowerCase();
+    const tr = (m[3].match(/<tr[^>]*>([\s\S]*?)<\/tr>/i) || [])[1] || '';
+    const cells = [...tr.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map((x) => x[1]);
+    if (cells.length < 6) continue;
+    const name = plainText(cells[0]);
+    if (!name) continue;
+    const platform = plainText((cells[1].match(/<span class="plat">([\s\S]*?)<\/span>/i) || [])[1] || '');
+    const pathCode = plainText((cells[1].match(/<span class="wtt">([\s\S]*?)<\/span>/i) || [])[1] || '');
+    const arriveParts = splitTraksyTimeCell(cells[2]);
+    const departParts = splitTraksyTimeCell(cells[4]);
+    const arriveDelay = plainText((cells[3].match(/<div class="delay">([\s\S]*?)<\/div>/i) || [])[1] || '');
+    const departDelay = plainText((cells[5].match(/<div class="delay">([\s\S]*?)<\/div>/i) || [])[1] || '');
+    const passCell = /^pass$/i.test(departParts.realtime) || /^pass$/i.test(arriveParts.realtime);
+    const pass = kind === 'pass' || passCell;
+    const arr = arriveParts.realtime || arriveParts.wtt;
+    const dep = pass ? '' : (departParts.realtime || departParts.wtt);
+    stops.push({
+      pass,
+      current: /\bcurrent\b/i.test(m[2] || ''),
+      name,
+      platform,
+      pathCode,
+      arr,
+      arrWtt: arriveParts.realtime ? arriveParts.wtt : '',
+      dep,
+      depWtt: departParts.realtime ? departParts.wtt : '',
+      arrDelay: traksyDelayText(arriveDelay),
+      depDelay: traksyDelayText(departDelay),
+      passCell,
+    });
+  }
+  return {
+    headcode: headcode || uid.toUpperCase(),
+    uid: uid.toUpperCase(),
+    date,
+    departTime,
+    from,
+    to,
+    operator,
+    stops,
+  };
+}
+
+async function fetchTraksyTrain(uid, date) {
+  const url = `${TRAKSY_ORIGIN}/train/gb/${encodeURIComponent(uid)}/${encodeURIComponent(date)}`;
+  const res = await fetch(url, {
+    headers: { 'user-agent': TRAKSY_MIRROR_UA, accept: 'text/html' },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) throw new Error(`Traksy train HTTP ${res.status}`);
+  const html = await res.text();
+  const parsed = parseTraksyTrainPage(html, uid, date);
+  if (!parsed.stops.length) throw new Error('Traksy train sheet had no stops');
+  return parsed;
+}
+
+async function getTraksyTrain(uid, date) {
+  const key = `${uid}|${date}`;
+  const now = Date.now();
+  const hit = traksyTrainCache.get(key);
+  if (hit && hit.expires > now) return { parsed: hit.parsed, source: 'traksy-schedule', ageMs: now - hit.fetchedAt };
+  let pending = traksyTrainInFlight.get(key);
+  if (!pending) {
+    pending = fetchTraksyTrain(uid, date);
+    traksyTrainInFlight.set(key, pending);
+  }
+  try {
+    const parsed = await pending;
+    const fetchedAt = Date.now();
+    traksyTrainCache.set(key, { parsed, fetchedAt, expires: fetchedAt + TRAKSY_TRAIN_TTL_MS });
+    if (traksyTrainCache.size > 160) traksyTrainCache.delete(traksyTrainCache.keys().next().value);
+    return { parsed, source: 'traksy-schedule', ageMs: 0 };
+  } catch (err) {
+    if (hit) {
+      console.warn(`[traksy] train fetch failed for ${key} (${err.message}); serving stale schedule`);
+      return { parsed: hit.parsed, source: 'traksy-schedule-stale', ageMs: Date.now() - hit.fetchedAt };
+    }
+    throw err;
+  } finally {
+    if (traksyTrainInFlight.get(key) === pending) traksyTrainInFlight.delete(key);
+  }
+}
+
+function renderTraksyServicePage({ uid, date, parsed, backHref }) {
+  const headcode = parsed.headcode || uid.toUpperCase();
+  const routeTitle = [parsed.from, parsed.to].filter(Boolean).join(' to ') || headcode;
+  const pageTitle = `${headcode}${parsed.departTime ? ' ' + parsed.departTime : ''} ${routeTitle}${parsed.operator ? ' | ' + parsed.operator : ''} | JJTrains`;
+  const dateLabel = ukDateLabel(date);
+  const encodedUid = encodeURIComponent(`gb-nr:${uid.toUpperCase()}`);
+  const mapHref = `/traksy?headcode=${encodeURIComponent(headcode)}&uid=${encodeURIComponent(uid.toUpperCase())}&date=${encodeURIComponent(date)}`;
+  const rows = parsed.stops.map((stop) => {
+    const timeCell = (value, wtt) => `${escapeHtml(value || '')}${wtt && wtt !== value ? `<span class="nre-wtt">${escapeHtml(wtt)}</span>` : ''}`;
+    if (stop.pass) {
+      return `<tr class="nre-pass${stop.current ? ' nre-current' : ''}"><td class="nre-stop">${escapeHtml(stop.name)}</td><td>${escapeHtml(stop.platform || stop.pathCode || '')}</td><td>${timeCell(stop.arr, stop.arrWtt)}</td><td>${timeCell(stop.dep, stop.depWtt)}</td><td>Pass</td></tr>`;
+    }
+    const delayLabel = stop.depDelay || stop.arrDelay || '';
+    const delayCls = /late/i.test(delayLabel) ? ' class="nre-late"' : /early/i.test(delayLabel) ? ' class="nre-early"' : '';
+    return `<tr class="nre-stop${stop.current ? ' nre-current' : ''}"><td class="nre-stop">${escapeHtml(stop.name)}</td><td>${escapeHtml(stop.platform)}</td><td>${timeCell(stop.arr, stop.arrWtt)}</td><td>${timeCell(stop.dep, stop.depWtt)}</td><td${delayCls}>${escapeHtml(delayLabel)}</td></tr>`;
+  }).join('');
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>${escapeHtml(pageTitle)}</title>
+<meta name="description" content="${escapeHtml(`Schedule and live times for ${headcode} ${routeTitle} on ${dateLabel}.`)}">
+<link rel="stylesheet" href="/assets/css/app-19e7277c.css">
+${NRE_FALLBACK_STYLE}
+</head>
+<body class="train detail panels" id="train_detailed">
+${fallbackTopBar('')}
+<main>
+  <div class="grid-container">
+    <div id="servicetitle">
+      <div><h3>
+        <div class="header" role="text">${escapeHtml(headcode)} ${escapeHtml(parsed.departTime)} ${escapeHtml(parsed.from)} <small>to</small> ${escapeHtml(parsed.to)}</div>
+        <small>${escapeHtml(dateLabel)}</small>
+      </h3></div>
+      <div class="toc h3" role="text"><small class="show-for-medium">operated by</small><div>${escapeHtml(parsed.operator || 'Train operator')}</div></div>
+    </div>
+  </div>
+  <div class="grid-container">
+    <div class="panelcontainer">
+      <div class="panel large">
+        <p class="nre-svc-actions">
+          <a class="button" href="${mapHref}">Live map on Traksy</a>
+          ${backHref ? `<a class="button secondary" href="${escapeHtml(backHref)}">Back to board</a>` : '<a class="button secondary" href="/search/">Search stations</a>'}
+          <a class="button secondary" href="/service/${encodedUid}/${encodeURIComponent(date)}/detailed">Retry full service view</a>
+        </p>
+        <div class="nre-svc-scroll">
+          <table class="nre-svc-table">
+            <thead><tr><th>Calling point</th><th>Plat</th><th>Arr</th><th>Dep</th><th>Running</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+        <p class="nre-board-meta">Schedule and running times via Traksy${parsed.stops.some((s) => s.current) ? ' · bold row marks the last reported position' : ''}. <a href="/traksy">Open the live map</a></p>
+      </div>
+    </div>
+  </div>
+</main>
+</body>
+</html>`;
+}
+
+function safeBoardBackHref(req) {
+  const ref = String(req.headers.referer || '');
+  if (!ref) return '';
+  try {
+    const u = new URL(ref);
+    if (u.host !== req.headers.host) return '';
+    const p = u.pathname + u.search;
+    if (/^\/search\/(?:simple|detailed)\/gb-nr:[A-Za-z0-9]+(?:\/arrivals)?\/?(?:\?[^\s"'<>]*)?$/i.test(p)) return p;
+  } catch {}
+  return '';
 }
 
 async function serveLivePage(res, target, extraHeaders = {}) {
@@ -1073,38 +1600,81 @@ async function serveLivePage(res, target, extraHeaders = {}) {
       ...extraHeaders,
     });
   } catch (err) {
-    console.warn(`[capture] failed for ${target}: ${err.message}`);
+    if (!err.paused) console.warn(`[capture] failed for ${target}: ${err.message}`);
     sendCaptureFailure(res, target, err);
   }
 }
 
-async function serveLiveWithSnapshotFallback(res, target, snapshotNames = []) {
-  if (CHROME_PATH) {
+function sendLiveHtml(res, html, source, ageMs, extraHeaders = {}) {
+  return send(res, 200, rewriteHtml(html), {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-rtt-local-mirror': source,
+    'x-rtt-capture-age-ms': String(ageMs ?? 0),
+    ...extraHeaders,
+  });
+}
+
+async function serveStationBoard(res, { target, crs, direction, detailed, snapshotNames = [] }) {
+  let failure = null;
+  if (CHROME_PATH && Date.now() >= capturePausedUntil) {
     try {
       const { html, source, ageMs } = await getLivePage(target);
-      return send(res, 200, rewriteHtml(html), {
-        'content-type': 'text/html; charset=utf-8',
-        'cache-control': 'no-store',
-        'x-rtt-local-mirror': source,
-        'x-rtt-capture-age-ms': String(ageMs ?? 0),
-      });
+      return sendLiveHtml(res, html, source, ageMs);
     } catch (err) {
-      console.warn(`[capture] failed for ${target}: ${err.message}`);
-      for (const name of snapshotNames) {
-        if (serveSnapshot(res, name, { 'x-rtt-local-mirror': 'snapshot-fallback' })) return;
-      }
-      return sendCaptureFailure(res, target, err);
+      failure = err;
+      if (!err.paused) console.warn(`[capture] failed for ${target}: ${err.message}`);
+    }
+  } else if (CHROME_PATH) {
+    failure = capturePausedError();
+  }
+  if (/^[A-Z]{3}$/.test(crs)) {
+    try {
+      const { board, source, ageMs } = await getNreBoard(crs, direction);
+      return sendLiveHtml(res, renderNreBoardPage({ crs, direction, detailed, board }), source, ageMs);
+    } catch (err) {
+      console.warn(`[nre] board fallback failed for ${crs} ${direction}: ${err.message}`);
+      failure = failure || err;
     }
   }
   for (const name of snapshotNames) {
-    if (serveSnapshot(res, name)) return;
+    if (serveSnapshot(res, name, { 'x-rtt-local-mirror': 'snapshot-fallback' })) return;
   }
-  return sendCaptureFailure(res, target, new Error('no Chrome/Edge executable found'));
+  return sendCaptureFailure(res, target, failure || new Error('no live data source available'));
+}
+
+async function serveServicePage(res, { req, target, uid, date, snapshotNames = [] }) {
+  let failure = null;
+  if (CHROME_PATH && Date.now() >= capturePausedUntil) {
+    try {
+      const { html, source, ageMs } = await getLivePage(target);
+      return sendLiveHtml(res, html, source, ageMs);
+    } catch (err) {
+      failure = err;
+      if (!err.paused) console.warn(`[capture] failed for ${target}: ${err.message}`);
+    }
+  } else if (CHROME_PATH) {
+    failure = capturePausedError();
+  }
+  const cleanUid = uid.replace(/^gb-nr:/i, '');
+  if (/^[A-Za-z0-9_-]{2,24}$/.test(cleanUid) && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    try {
+      const { parsed, source, ageMs } = await getTraksyTrain(cleanUid, date);
+      const html = renderTraksyServicePage({ uid: cleanUid, date, parsed, backHref: safeBoardBackHref(req) });
+      return sendLiveHtml(res, html, source, ageMs);
+    } catch (err) {
+      console.warn(`[traksy] service fallback failed for ${cleanUid}/${date}: ${err.message}`);
+      failure = failure || err;
+    }
+  }
+  for (const name of snapshotNames) {
+    if (serveSnapshot(res, name, { 'x-rtt-local-mirror': 'snapshot-fallback' })) return;
+  }
+  return sendCaptureFailure(res, target, failure || new Error('no live data source available'));
 }
 
 function sendCaptureFailure(res, target, err) {
-  const liveLink = escapeHtml(LIVE_ORIGIN + target);
-  send(res, 502, noticePage('Could not capture that page', `The on-demand capture failed for <code>${escapeHtml(target)}</code> (${escapeHtml(err.message)}). Try reloading, or open it on the live site: <a href="${liveLink}">${liveLink}</a>.`), {
+  send(res, 502, noticePage('Could not load that page', `The live board for <code>${escapeHtml(target)}</code> could not be loaded just now (${escapeHtml(err.message)}). <a href="">Reload</a> to try again, or <a href="/search/">search for another station</a>.`), {
     'content-type': 'text/html; charset=utf-8',
     'cache-control': 'no-store',
     'x-rtt-local-mirror': 'capture-failed',
@@ -2812,6 +3382,10 @@ const server = http.createServer(async (req, res) => {
         traksyLocations: traksyIndex ? traksyIndex.entries.length : 0,
         traksyMapNames: traksyIndex ? traksyIndex.byName.size : 0,
         traksyResolveCache: traksyPositionCache.size,
+        capturePaused: Boolean(CHROME_PATH) && Date.now() < capturePausedUntil,
+        capturePausedUntil: Number.isFinite(capturePausedUntil) && capturePausedUntil > Date.now() ? new Date(capturePausedUntil).toISOString() : null,
+        nreBoards: nreBoardCache.size,
+        traksySchedules: traksyTrainCache.size,
         time: new Date().toISOString(),
       });
     }
@@ -2945,12 +3519,24 @@ const server = http.createServer(async (req, res) => {
       const crs = m[1].toUpperCase();
       const arrivals = Boolean(m[2]);
       const snapshot = arrivals ? `simple-${crs}-arrivals.html` : `simple-${crs}.html`;
-      return await serveLiveWithSnapshotFallback(res, url.pathname + url.search, [snapshot]);
+      return await serveStationBoard(res, {
+        target: url.pathname + url.search,
+        crs,
+        direction: arrivals ? 'arrivals' : 'departures',
+        detailed: false,
+        snapshotNames: [snapshot],
+      });
     }
 
-    if ((m = pathname.match(/^\/search\/detailed\/gb-nr:([A-Za-z0-9]+)(?:\/.*)?$/i))) {
+    if ((m = pathname.match(/^\/search\/detailed\/gb-nr:([A-Za-z0-9]+)(\/arrivals)?(?:\/.*)?$/i))) {
       const crs = m[1].toUpperCase();
-      return await serveLiveWithSnapshotFallback(res, url.pathname + url.search, [`detailed-${crs}.html`]);
+      return await serveStationBoard(res, {
+        target: url.pathname + url.search,
+        crs,
+        direction: m[2] ? 'arrivals' : 'departures',
+        detailed: true,
+        snapshotNames: [`detailed-${crs}.html`],
+      });
     }
 
     if ((m = pathname.match(/^\/service\/(gb-nr:[^/]+)\/([^/]+)(?:\/(detailed|arrivals))?\/?$/i))) {
@@ -2964,7 +3550,7 @@ const server = http.createServer(async (req, res) => {
         `service-${uidShort}-${date}.html`,
         `service-${uidShort}.html`,
       ];
-      return await serveLiveWithSnapshotFallback(res, url.pathname + url.search, candidates);
+      return await serveServicePage(res, { req, target: url.pathname + url.search, uid, date, snapshotNames: candidates });
     }
 
     if (pathname === '/search/simple' || pathname === '/search/simple/') {
