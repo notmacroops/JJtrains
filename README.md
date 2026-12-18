@@ -1,15 +1,19 @@
 # JJTrains Local
 
-Self-contained Node.js server that mirrors the Realtime Trains site under the JJTrains brand, embeds live Traksy maps for train headcodes, and delivers berth-watch alerts as an installable mobile/desktop PWA. No npm dependencies, no build step.
+Self-hosted mirror of the Realtime Trains site under the JJTrains brand: embeds live Traksy maps for train headcodes, delivers berth-watch alerts as an installable mobile/desktop PWA, and serves cached snapshots with on-demand live page capture. No npm dependencies, no build step.
+
+- Repository: <https://github.com/notmacroops/JJtrains>
+- Render URL: <https://jjtrains.onrender.com> (free Docker web service, see [Deploying](#deploying))
+- Everything sits at the repository root: `server.mjs`, `package.json`, `Dockerfile`, `assets/`, `snapshots/`
 
 ## Speed and page cleanup
 
-Mirrored pages load from localhost only:
+Mirrored pages load only from the app server — the browser never fetches upstream page assets:
 
 - `sanitizeHtml()` in `server.mjs` strips the upstream ad/consent stack before a page is sent or cached: the Quantcast CMP container (`qc-cmp2-container`, which lands as an unstyled block at the top of the page and caused the giant blank gap when `cmp.inmobi.com` is slow or blocked), consent/ad iframes, ad slot boxes (`.ad-unit`, `.ad-wrapper`), third-party script and preload tags, ad bootstrap inline scripts, tracking pixels, and the inline `padding-bottom: 90px` on `<body>` that reserved space for the sticky ad. The RTT theme setter and all local `/assets/js/*` scripts stay.
 - `send()` compresses text responses with Brotli or gzip when the browser accepts it and caches the encoded buffers in memory (app.css drops from 528 KB to ~50 KB, app.js from 426 KB to ~118 KB). HTML is rewritten/compressed once per distinct page body via in-memory caches.
 - Stale cached live pages use stale-while-revalidate: a cached page older than `RTT_PAGE_TTL_MS` is answered immediately with `x-rtt-local-mirror: live-stale` while one background headless capture refreshes it. Only a page with no cache entry blocks on Chrome; the result is visible on the next request (`live-cache`).
-- Result on `/search/simple/gb-nr:LBG` (fresh profile): 21 requests / ~260 KB, all localhost, DOMContentLoaded ~0.2 s and load ~0.25 s with no failed requests. The original page made 76 requests / ~1.4 MB across 24 hosts.
+- Result on `/search/simple/gb-nr:LBG` (fresh profile): 21 requests / ~260 KB, all from the app server, DOMContentLoaded ~0.2 s and load ~0.25 s with no failed requests. The original page made 76 requests / ~1.4 MB across 24 hosts.
 
 ## Run
 
@@ -55,7 +59,7 @@ On `/traksy`, tap or click any berth on the embedded Traksy map to open the watc
 - **Android Chrome / Edge / Samsung Internet (browser tab or installed PWA):** allow notifications on the first watch; alerts arrive through the service worker and vibrate the phone.
 - **iPhone / iPad:** iOS 16.4+ delivers web notifications only to web apps added to the Home Screen (**Share → Add to Home Screen**), then opened from the icon. In a normal Safari tab the alerts stay in-page (toast plus title flash). The picker note tells you when a Home Screen install is needed.
 - **Install as an app:** `/manifest.webmanifest` sets `name: JJTrains Local`, `short_name: JJTrains`, `start_url: /traksy`, `display: standalone`, theme/background `#051619`, and 192/512 px icons. Mirrored pages and `/traksy` carry the manifest, theme-color, Apple mobile web app meta and apple-touch-icon tags.
-- **Secure context:** system notifications and service workers require `https://` or `http://localhost`. Plain `http://<lan-ip>` on a phone still loads the map and watches, and falls back to in-page toasts, chime, title flash and vibration (Android), with a note explaining the HTTPS/localhost requirement.
+- **Secure context:** system notifications and service workers require `https://` or `http://localhost`. On Render (or any HTTPS host/tunnel) this is automatic; plain `http://<lan-ip>` on a phone still loads the map and watches, and falls back to in-page toasts, chime, title flash and vibration (Android), with a note explaining the HTTPS/localhost requirement.
 - `/sw.js` is served from scope `/` with `no-store` so it never pins stale pages or map data; it only handles install/activate and notification clicks.
 
 ### Responsive layout
@@ -80,7 +84,7 @@ The wordmark and monogram are built from the copied Rift Soft Bold logo font (`c
 - `assets/img/favicon/jjtrains-favicon.svg`, `jjtrains-favicon-64.png`, `jjtrains-favicon-128.png`, `jjtrains-favicon-192.png`, `jjtrains-favicon-512.png`, plus overrides at the original `favicon-*` paths
 - `rewriteHtml()` swaps visible brand strings (`Realtime Trains` → `JJTrains`, `RTT+` → `JJ+`, logo labels), strips the upstream ad/consent stack, and injects the favicon, manifest, theme-color and Apple web-app tags plus a small style block that fits the marks into the existing `.logo` slots and hides any leftover `.qc-cmp2-container` / ad boxes.
 
-Local files under `assets/` shadow anything fetched into `cache/assets/`.
+Local files under `assets/` shadow anything fetched into `cache/assets/`. `cache/` is generated at runtime and not committed (see `.gitignore`).
 
 ## Live capture
 
@@ -99,7 +103,23 @@ Cached snapshots and pages (`snapshots/`, `cache/`) serve immediately. For uncac
 
 ## Deploying
 
-Upload the zip contents to any host that runs Node 20+ (VPS, Railway, Render, Fly.io, Coolify, Pterodactyl, etc.):
+### Render (free, Docker)
+
+Import the GitHub repo `notmacroops/JJtrains` as a Web Service on Render:
+
+| Setting | Value |
+| --- | --- |
+| Name | `jjtrains` → `https://jjtrains.onrender.com` |
+| Branch | `main` |
+| Root Directory | empty (repo root) |
+| Runtime / Language | Docker |
+| Instance Type | Free |
+| Health Check Path | `/__health` |
+| Environment variables | none required |
+
+The Dockerfile (`node:22-bookworm-slim` + `chromium`) sets `CHROME_PATH=/usr/bin/chromium` and `CHROME_NO_SANDBOX=1`; the server reads `PORT` from the platform. Free instances use 512 MB RAM, get 750 instance hours per workspace per month, spin down after 15 idle minutes and wake in about a minute on the next request. The filesystem is ephemeral: `cache/` is rebuilt on demand and `snapshots/` comes from the repo.
+
+### Any Node 20+ host
 
 ```sh
 npm start
@@ -111,7 +131,7 @@ or
 node server.mjs
 ```
 
-The process needs a writable directory for `cache/` and `snapshots/` (the server creates them if missing). Set `PORT` if the platform requires it; most platforms inject `PORT` automatically. For live capture on Linux, install Chromium (`apt install chromium` or `chromium-browser`) or set `CHROME_PATH`.
+Works on a VPS, Railway, Fly.io, Coolify, Pterodactyl, etc. The process needs a writable directory for `cache/` and `snapshots/` (the server creates them if missing). Set `PORT` if the platform requires it; most platforms inject `PORT` automatically. For live capture on Linux, install Chromium (`apt install chromium` or `chromium-browser`) or set `CHROME_PATH`.
 
 ### Docker
 
@@ -129,6 +149,8 @@ The included `Dockerfile` installs Chromium and sets the sandbox flags automatic
 ## Layout
 
 - `server.mjs` — HTTP server, page rewriting/sanitizing, compression, live capture with stale-while-revalidate, Traksy embed, berth watch, responsive `/traksy` shell, `/sw.js` and `/manifest.webmanifest`
+- `package.json` — `npm start` and Node engine (`>=20`)
+- `Dockerfile` — Node 22 + Chromium image for Render or any container host
 - `assets/` — site CSS/JS plus the JJTrains marks and favicons that shadow upstream paths
-- `cache/` — cached live pages, fonts, images, Traksy location index
 - `snapshots/` — bundled fallback HTML pages
+- `cache/` — generated at runtime: cached live pages, fonts, images, Traksy location index (not committed)
