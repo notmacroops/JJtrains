@@ -1,11 +1,10 @@
 import http from 'node:http';
 import tls from 'node:tls';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -24,7 +23,8 @@ const HOST = process.env.HOST || '0.0.0.0';
 const PAGE_TTL_MS = Number(process.env.RTT_PAGE_TTL_MS || 10 * 60 * 1000);
 const MAX_CAPTURES = 2;
 const CAPTURE_TIMEOUT_MS = 45000;
-const CHROME_VIRTUAL_BUDGET_MS = 15000;
+const CAPTURE_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36';
+const CAPTURE_PROFILE_DIR = path.join(CACHE_DIR, 'chrome-profiles');
 const TRAKSY_ORIGIN = 'https://traksy.uk';
 const TRAKSY_LOCATIONS_PATH = path.join(CACHE_DIR, 'traksy-locations.bin');
 const TRAKSY_MAPLOC_PATH = path.join(CACHE_DIR, 'traksy-maplocations.json');
@@ -671,38 +671,28 @@ async function serveAsset(req, res, pathname) {
 }
 
 // --- Live page capture through headless Chrome ---------------------------------
-// Node-side fetch hits the bot-check interstitial for document routes. Headless
-// Chrome executes the challenge like a real browser, then dumps the rendered DOM.
+// Node-side fetch hits the staged bot-check interstitial (cookie handshakes then
+// a Turnstile form) for document routes. Launch headless Chrome, drive it over
+// CDP, and wait in real time until the challenge resolves and the rendered page
+// settles. One persistent profile per capture slot keeps clearance cookies.
 
-const captureQueue = [];
-let activeCaptures = 0;
+const captureFreeSlots = Array.from({ length: MAX_CAPTURES }, (_, i) => i);
+const captureWaiters = [];
 const inFlightCaptures = new Map();
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function acquireCaptureSlot() {
-  if (activeCaptures < MAX_CAPTURES) {
-    activeCaptures++;
-    return Promise.resolve();
-  }
-  return new Promise((resolve) => captureQueue.push(resolve));
+  if (captureFreeSlots.length) return Promise.resolve(captureFreeSlots.shift());
+  return new Promise((resolve) => captureWaiters.push(resolve));
 }
 
-function releaseCaptureSlot() {
-  const next = captureQueue.shift();
-  if (next) next();
-  else activeCaptures--;
-}
-
-function execFileAsync(file, args, options) {
-  return new Promise((resolve, reject) => {
-    execFile(file, args, options, (err, stdout, stderr) => {
-      if (err) {
-        err.stderr = stderr;
-        reject(err);
-      } else {
-        resolve({ stdout, stderr });
-      }
-    });
-  });
+function releaseCaptureSlot(slot) {
+  const next = captureWaiters.shift();
+  if (next) next(slot);
+  else captureFreeSlots.push(slot);
 }
 
 function chromeArgs(profileDir) {
@@ -718,37 +708,269 @@ function chromeArgs(profileDir) {
     '--mute-audio',
     '--disable-audio-output',
     '--hide-scrollbars',
+    '--disable-session-crashed-bubble',
+    '--disable-blink-features=AutomationControlled',
+    '--remote-debugging-port=0',
     `--user-data-dir=${profileDir}`,
-    `--virtual-time-budget=${CHROME_VIRTUAL_BUDGET_MS}`,
+    `--user-agent=${CAPTURE_UA}`,
+    '--window-size=1366,900',
   ];
   if (NO_SANDBOX) args.push('--no-sandbox', '--disable-dev-shm-usage');
-  args.push('--dump-dom');
+  args.push('about:blank');
   return args;
 }
 
 function looksLikeBotCheck(html) {
   const title = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || '';
-  return /just a moment/i.test(title) || /JGKE-/.test(html) || /checking your browser/i.test(html);
+  return /just a moment/i.test(title)
+    || /JGKE-/.test(html)
+    || /checking your browser/i.test(html)
+    || /cf-turnstile|ts-form|challenges\.cloudflare\.com/i.test(html);
 }
 
-async function dumpLiveDom(liveUrl) {
-  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rtt-chrome-'));
-  try {
-    const { stdout } = await execFileAsync(CHROME_PATH, [...chromeArgs(profileDir), liveUrl], {
-      maxBuffer: 96 * 1024 * 1024,
-      timeout: CAPTURE_TIMEOUT_MS,
-      windowsHide: true,
-      encoding: 'utf8',
+function launchCaptureChrome(profileDir) {
+  fs.mkdirSync(profileDir, { recursive: true });
+  const child = spawn(CHROME_PATH, chromeArgs(profileDir), { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+  return new Promise((resolve, reject) => {
+    let stderr = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { child.kill(); } catch {}
+      reject(new Error('Chrome did not open its debugging port in time'));
+    }, 15000);
+    child.stderr.on('data', (chunk) => {
+      stderr = (stderr + chunk.toString()).slice(-8192);
+      if (settled) return;
+      const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+      if (!match) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ child, browserWsUrl: match[1], stderr: () => stderr });
     });
-    return stdout;
-  } finally {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        fs.rmSync(profileDir, { recursive: true, force: true });
-        break;
-      } catch {
-        await new Promise((r) => setTimeout(r, 250));
+    child.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.once('exit', (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error(`Chrome exited before its debugging port was ready (${code ?? signal})`));
+    });
+  });
+}
+
+function openCdp(wsUrl, connectTimeoutMs = 8000) {
+  return new Promise((resolve, reject) => {
+    if (typeof WebSocket === 'undefined') {
+      reject(new Error('Node 22 or newer is required for live capture (global WebSocket missing)'));
+      return;
+    }
+    let ws;
+    try {
+      ws = new WebSocket(wsUrl);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    let nextId = 1;
+    let opened = false;
+    const pending = new Map();
+    const connectTimer = setTimeout(() => {
+      if (opened) return;
+      try { ws.close(); } catch {}
+      reject(new Error('CDP connection timed out'));
+    }, connectTimeoutMs);
+
+    ws.addEventListener('open', () => {
+      opened = true;
+      clearTimeout(connectTimer);
+      resolve({
+        send(method, params = {}, commandTimeoutMs = 10000) {
+          if (ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error('CDP socket is closed'));
+          const id = nextId++;
+          return new Promise((res, rej) => {
+            const commandTimer = setTimeout(() => {
+              pending.delete(id);
+              rej(new Error(`CDP ${method} timed out`));
+            }, commandTimeoutMs);
+            pending.set(id, { res, rej, timer: commandTimer });
+            ws.send(JSON.stringify({ id, method, params }));
+          });
+        },
+        close() {
+          try { ws.close(); } catch {}
+        },
+      });
+    });
+
+    ws.addEventListener('message', (event) => {
+      let msg;
+      try { msg = JSON.parse(String(event.data)); } catch { return; }
+      if (!msg || !msg.id || !pending.has(msg.id)) return;
+      const entry = pending.get(msg.id);
+      pending.delete(msg.id);
+      clearTimeout(entry.timer);
+      if (msg.error) entry.rej(new Error(msg.error.message || 'CDP command failed'));
+      else entry.res(msg.result);
+    });
+
+    ws.addEventListener('error', () => {
+      if (opened) return;
+      clearTimeout(connectTimer);
+      reject(new Error('CDP socket error'));
+    });
+
+    ws.addEventListener('close', () => {
+      if (!opened) {
+        clearTimeout(connectTimer);
+        reject(new Error('CDP socket closed before it opened'));
       }
+      for (const entry of pending.values()) {
+        clearTimeout(entry.timer);
+        entry.rej(new Error('CDP socket closed'));
+      }
+      pending.clear();
+    });
+  });
+}
+
+async function waitForPageTarget(port, browserWsUrl) {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    try {
+      const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+      const page = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+      if (page) return page.webSocketDebuggerUrl;
+    } catch {}
+    await sleep(100);
+  }
+  const browser = await openCdp(browserWsUrl, 3000);
+  try {
+    const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' }, 3000);
+    const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+    const page = targets.find((t) => t.id === targetId);
+    if (page && page.webSocketDebuggerUrl) return page.webSocketDebuggerUrl;
+  } finally {
+    browser.close();
+  }
+  throw new Error('Chrome page target unavailable');
+}
+
+function waitForExit(child, timeoutMs) {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      child.off('exit', onExit);
+      resolve(value);
+    };
+    const onExit = () => finish(true);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    child.once('exit', onExit);
+  });
+}
+
+async function cdpEval(pageCdp, expression, timeoutMs = 5000) {
+  const result = await pageCdp.send('Runtime.evaluate', { expression, returnByValue: true }, timeoutMs);
+  if (result && result.exceptionDetails) throw new Error(result.exceptionDetails.text || 'page evaluation failed');
+  return result && result.result ? result.result.value : undefined;
+}
+
+async function dumpLiveDom(liveUrl, slot) {
+  const profileDir = path.join(CAPTURE_PROFILE_DIR, `slot-${slot}`);
+  const { child, browserWsUrl } = await launchCaptureChrome(profileDir);
+  let pageCdp = null;
+  try {
+    const port = new URL(browserWsUrl).port;
+    const pageWsUrl = await waitForPageTarget(port, browserWsUrl);
+    pageCdp = await openCdp(pageWsUrl);
+    await pageCdp.send('Page.enable');
+    await pageCdp.send('Runtime.enable');
+    try {
+      await pageCdp.send('Emulation.setUserAgentOverride', { userAgent: CAPTURE_UA });
+    } catch {}
+    const nav = await pageCdp.send('Page.navigate', { url: liveUrl });
+    if (nav && nav.errorText) throw new Error(`navigation failed: ${nav.errorText}`);
+
+    const stateExpression = `(() => {
+      const root = document.documentElement;
+      const html = root ? root.outerHTML : '';
+      const title = document.title || '';
+      const bodyText = document.body ? (document.body.innerText || '').slice(0, 4000) : '';
+      const challenge = /just a moment|checking your browser/i.test(title + '\\n' + bodyText)
+        || /JGKE-/.test(html)
+        || Boolean(document.querySelector('form#ts-form, .cf-turnstile, script[src*="challenges.cloudflare.com"]'));
+      const refresh = Boolean(document.querySelector('meta[http-equiv="refresh"]'));
+      return { href: location.href, ready: document.readyState, title, length: html.length, challenge, refresh };
+    })()`;
+
+    const started = Date.now();
+    const deadline = started + CAPTURE_TIMEOUT_MS;
+    let lastState = null;
+    let lastSignature = '';
+    let stableSince = 0;
+    let settledSince = 0;
+
+    while (Date.now() < deadline - 3500) {
+      await sleep(250);
+      let state;
+      try {
+        state = await cdpEval(pageCdp, stateExpression, 4000);
+      } catch {
+        lastSignature = '';
+        stableSince = 0;
+        settledSince = 0;
+        continue;
+      }
+      if (!state || !state.href || !/^https?:/i.test(state.href)) continue;
+      lastState = state;
+      const settled = state.ready === 'complete' && !state.challenge && !state.refresh && state.length > 1000;
+      if (!settled) {
+        lastSignature = '';
+        stableSince = 0;
+        settledSince = 0;
+        continue;
+      }
+      const now = Date.now();
+      if (!settledSince) settledSince = now;
+      const signature = `${state.href}|${state.length}|${state.title}`;
+      if (signature !== lastSignature) {
+        lastSignature = signature;
+        stableSince = now;
+        continue;
+      }
+      if (now - stableSince < 700 && now - settledSince < 2500) continue;
+      const html = await cdpEval(pageCdp, 'document.documentElement.outerHTML', 5000);
+      if (typeof html === 'string' && html.length > 1000) {
+        return /^<!doctype/i.test(html) ? html : `<!DOCTYPE html>\n${html}`;
+      }
+    }
+    const detail = lastState
+      ? `title="${lastState.title}" url="${lastState.href}" challenge=${lastState.challenge} refresh=${lastState.refresh}`
+      : 'no document';
+    throw new Error(`headless capture timed out (${detail})`);
+  } finally {
+    if (pageCdp) pageCdp.close();
+    // Ask Chrome to shut down cleanly so cookies and the slot profile are flushed.
+    try {
+      const browserCdp = await openCdp(browserWsUrl, 2000);
+      try {
+        await browserCdp.send('Browser.close', {}, 1500).catch(() => {});
+      } finally {
+        browserCdp.close();
+      }
+    } catch {}
+    const exited = await waitForExit(child, 1800);
+    if (!exited) {
+      try { child.kill(); } catch {}
+      await waitForExit(child, 1000);
     }
   }
 }
@@ -772,9 +994,9 @@ function startCapture(target, liveUrl, paths) {
   let promise = inFlightCaptures.get(paths.key);
   if (promise) return promise;
   promise = (async () => {
-    await acquireCaptureSlot();
+    const slot = await acquireCaptureSlot();
     try {
-      const raw = await dumpLiveDom(liveUrl);
+      const raw = await dumpLiveDom(liveUrl, slot);
       if (!raw || raw.length < 2000 || !/<html[\s>]/i.test(raw)) throw new Error('empty document from headless capture');
       if (looksLikeBotCheck(raw)) throw new Error('headless capture still saw the interstitial');
       const html = rewriteHtml(raw);
@@ -782,7 +1004,7 @@ function startCapture(target, liveUrl, paths) {
       writeFileAtomic(paths.meta, JSON.stringify({ url: liveUrl, capturedAt: new Date().toISOString() }, null, 2));
       return html;
     } finally {
-      releaseCaptureSlot();
+      releaseCaptureSlot(slot);
     }
   })();
   inFlightCaptures.set(paths.key, promise);
