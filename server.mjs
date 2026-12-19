@@ -2407,6 +2407,17 @@ function lookupTraksyLocation(name) {
   return list && list.length ? list[0] : null;
 }
 
+function lookupTraksyStopLocation(stop) {
+  if (stop.crs) {
+    const fullName = stationNameForCrs(stop.crs);
+    if (fullName) {
+      const hit = lookupTraksyLocation(fullName);
+      if (hit) return hit;
+    }
+  }
+  return lookupTraksyLocation(stop.name);
+}
+
 function parseRttRows(html) {
   const rows = [];
   for (const chunk of html.split('<div class="location ').slice(1)) {
@@ -2437,6 +2448,89 @@ function ukToday() {
   }
 }
 
+async function resolveTraksyPositionFromSchedule(uid, date, headcodeHint) {
+  let train;
+  try {
+    train = await getTraksyTrain(uid, date);
+  } catch (err) {
+    console.warn(`[traksy] schedule unavailable for ${uid}/${date}: ${err.message}`);
+    return null;
+  }
+  const parsed = train.parsed || {};
+  const stops = Array.isArray(parsed.stops) ? parsed.stops : [];
+  if (!stops.length) return null;
+  const rows = stops.map((stop) => {
+    const arrKind = parseTraksyDelayCode(stop.arrDelay).kind;
+    const depKind = parseTraksyDelayCode(stop.depDelay).kind;
+    return {
+      name: stop.name,
+      call: !stop.pass,
+      current: Boolean(stop.current),
+      actual: Boolean(stop.current) || Boolean(arrKind) || Boolean(depKind),
+      hit: lookupTraksyStopLocation(stop),
+    };
+  });
+
+  let lastActual = -1;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (rows[i].current) { lastActual = i; break; }
+  }
+  if (lastActual < 0) {
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (rows[i].actual) { lastActual = i; break; }
+    }
+  }
+
+  let pick = null;
+  let basis = 'origin';
+  if (lastActual >= 0) {
+    let prev = -1;
+    let next = -1;
+    for (let i = lastActual; i >= 0; i--) {
+      if (rows[i].hit) { prev = i; break; }
+    }
+    for (let i = lastActual + 1; i < rows.length; i++) {
+      if (rows[i].hit) { next = i; break; }
+    }
+    if (prev >= 0 && next >= 0 && rows[prev].hit.mapId !== rows[next].hit.mapId) {
+      pick = { index: next, hit: rows[next].hit };
+    } else if (prev >= 0) {
+      pick = { index: prev, hit: rows[prev].hit };
+    } else if (next >= 0) {
+      pick = { index: next, hit: rows[next].hit };
+    }
+    if (pick) basis = 'reported';
+  }
+  if (!pick) {
+    basis = 'origin';
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].call && rows[i].hit) { pick = { index: i, hit: rows[i].hit }; break; }
+    }
+    if (!pick) {
+      for (let i = 0; i < rows.length; i++) {
+        if (rows[i].hit) { pick = { index: i, hit: rows[i].hit }; break; }
+      }
+    }
+  }
+  if (!pick) return null;
+
+  return {
+    ok: true,
+    headcode: String(parsed.headcode || headcodeHint || uid).toUpperCase(),
+    mapId: pick.hit.mapId,
+    ref: pick.hit.ref,
+    mapName: pick.hit.name,
+    basis,
+    pickAhead: basis === 'reported' && pick.index > lastActual,
+    lastReported: lastActual >= 0 ? cleanStationLabel(rows[lastActual].name) : null,
+    positionRow: cleanStationLabel(rows[pick.index].name),
+    origin: parsed.from || '',
+    destination: parsed.to || '',
+    rttSource: train.source,
+    pageAgeMs: train.ageMs,
+  };
+}
+
 async function resolveTraksyPosition(uidRaw, dateRaw, headcodeHint) {
   if (!traksyIndex) return { ok: false, reason: 'index-missing' };
   const uid = String(uidRaw || '').replace(/^gb-nr:/i, '').trim();
@@ -2449,85 +2543,93 @@ async function resolveTraksyPosition(uidRaw, dateRaw, headcodeHint) {
   if (cached && cached.expires > Date.now()) return cached.value;
 
   const target = `/service/gb-nr:${uid}/${date}/detailed`;
-  let page;
+  let page = null;
   try {
     page = await getLivePage(target, TRAKSY_PAGE_MAX_AGE_MS, { waitForFresh: true });
   } catch (err) {
-    console.warn(`[traksy] RTT page unavailable for ${target}: ${err.message}`);
-    return { ok: false, reason: 'rtt-unavailable' };
+    console.warn(`[traksy] RTT page unavailable for ${target}: ${err.message}; using Traksy schedule`);
   }
 
-  let headcode = '';
-  let origin = '';
-  let destination = '';
-  const headerMatch = page.html.match(/<div class="header" role="text">([\s\S]*?)<\/div>/);
-  if (headerMatch) {
-    const text = decodeEntitiesLite(headerMatch[1].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
-    const hm = text.match(/^([0-9][A-Z0-9]{3})\b/);
-    if (hm) headcode = hm[1];
-    const om = text.match(/^[0-9][A-Z0-9]{3}\s+(?:\d{2,4}\s+)?(.*?)\s+to\s+(.*)$/i);
-    if (om) {
-      origin = om[1].trim();
-      destination = om[2].trim();
+  let value = null;
+  if (page) {
+    let headcode = '';
+    let origin = '';
+    let destination = '';
+    const headerMatch = page.html.match(/<div class="header" role="text">([\s\S]*?)<\/div>/);
+    if (headerMatch) {
+      const text = decodeEntitiesLite(headerMatch[1].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+      const hm = text.match(/^([0-9][A-Z0-9]{3})\b/);
+      if (hm) headcode = hm[1];
+      const om = text.match(/^[0-9][A-Z0-9]{3}\s+(?:\d{2,4}\s+)?(.*?)\s+to\s+(.*)$/i);
+      if (om) {
+        origin = om[1].trim();
+        destination = om[2].trim();
+      }
     }
-  }
-  if (!headcode) headcode = String(headcodeHint || '').toUpperCase();
+    if (!headcode) headcode = String(headcodeHint || '').toUpperCase();
 
-  const rows = parseRttRows(page.html);
-  const hits = rows.map((row) => lookupTraksyLocation(row.name));
-  let lastActual = -1;
-  for (let i = rows.length - 1; i >= 0; i--) {
-    if (rows[i].actual) { lastActual = i; break; }
-  }
+    const rows = parseRttRows(page.html);
+    const hits = rows.map((row) => lookupTraksyLocation(row.name));
+    let lastActual = -1;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (rows[i].actual) { lastActual = i; break; }
+    }
 
-  let pick = null;
-  let basis = '';
-  if (lastActual >= 0) {
-    basis = 'reported';
-    let prev = -1;
-    let next = -1;
-    for (let i = lastActual; i >= 0; i--) {
-      if (hits[i]) { prev = i; break; }
-    }
-    for (let i = lastActual + 1; i < rows.length; i++) {
-      if (hits[i]) { next = i; break; }
-    }
-    if (prev >= 0 && next >= 0 && hits[prev].mapId !== hits[next].mapId) {
-      pick = { index: next, hit: hits[next] };
-    } else if (prev >= 0) {
-      pick = { index: prev, hit: hits[prev] };
-    } else if (next >= 0) {
-      pick = { index: next, hit: hits[next] };
-    }
-  } else {
-    basis = 'origin';
-    for (let i = 0; i < rows.length; i++) {
-      if (rows[i].call && hits[i]) { pick = { index: i, hit: hits[i] }; break; }
-    }
-    if (!pick) {
+    let pick = null;
+    let basis = '';
+    if (lastActual >= 0) {
+      basis = 'reported';
+      let prev = -1;
+      let next = -1;
+      for (let i = lastActual; i >= 0; i--) {
+        if (hits[i]) { prev = i; break; }
+      }
+      for (let i = lastActual + 1; i < rows.length; i++) {
+        if (hits[i]) { next = i; break; }
+      }
+      if (prev >= 0 && next >= 0 && hits[prev].mapId !== hits[next].mapId) {
+        pick = { index: next, hit: hits[next] };
+      } else if (prev >= 0) {
+        pick = { index: prev, hit: hits[prev] };
+      } else if (next >= 0) {
+        pick = { index: next, hit: hits[next] };
+      }
+    } else {
+      basis = 'origin';
       for (let i = 0; i < rows.length; i++) {
-        if (hits[i]) { pick = { index: i, hit: hits[i] }; break; }
+        if (rows[i].call && hits[i]) { pick = { index: i, hit: hits[i] }; break; }
+      }
+      if (!pick) {
+        for (let i = 0; i < rows.length; i++) {
+          if (hits[i]) { pick = { index: i, hit: hits[i] }; break; }
+        }
       }
     }
+
+    value = pick
+      ? {
+          ok: true,
+          headcode,
+          mapId: pick.hit.mapId,
+          ref: pick.hit.ref,
+          mapName: pick.hit.name,
+          basis,
+          pickAhead: basis === 'reported' && pick.index > lastActual,
+          lastReported: lastActual >= 0 ? cleanStationLabel(rows[lastActual].name) : null,
+          positionRow: cleanStationLabel(rows[pick.index].name),
+          origin,
+          destination,
+          rttSource: page.source,
+          pageAgeMs: page.ageMs,
+        }
+      : { ok: false, reason: 'no-position', headcode, origin, destination };
   }
 
-  const value = pick
-    ? {
-        ok: true,
-        headcode,
-        mapId: pick.hit.mapId,
-        ref: pick.hit.ref,
-        mapName: pick.hit.name,
-        basis,
-        pickAhead: basis === 'reported' && pick.index > lastActual,
-        lastReported: lastActual >= 0 ? cleanStationLabel(rows[lastActual].name) : null,
-        positionRow: cleanStationLabel(rows[pick.index].name),
-        origin,
-        destination,
-        rttSource: page.source,
-        pageAgeMs: page.ageMs,
-      }
-    : { ok: false, reason: 'no-position', headcode, origin, destination };
+  if (!value || !value.ok) {
+    const fallback = await resolveTraksyPositionFromSchedule(uid, date, headcodeHint || (value && value.headcode) || '');
+    if (fallback && fallback.ok) value = fallback;
+  }
+  if (!value) value = { ok: false, reason: 'rtt-unavailable' };
 
   if (traksyPositionCache.size > 400) traksyPositionCache.clear();
   traksyPositionCache.set(cacheKey, { expires: Date.now() + TRAKSY_RESOLVE_CACHE_MS, value });
