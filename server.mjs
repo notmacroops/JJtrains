@@ -2818,6 +2818,12 @@ const TRAKSY_WATCH_JS = String.raw`(function () {
   var pickX = document.getElementById('rtt-pick-x');
   var toastsEl = document.getElementById('rtt-toasts');
   if (!btn || !countEl || !panel || !listEl || !pick || !pickBtn || !toastsEl) return;
+  var noteEl = document.getElementById('rtt-note');
+  var headingEl = document.getElementById('rtt-heading');
+  var subEl = document.getElementById('rtt-sub');
+  var codeEl = document.getElementById('rtt-code');
+  var openLink = document.getElementById('rtt-open-traksy');
+  var watchMapEl = document.getElementById('rtt-watch-map');
 
   var baseTitle = document.title;
   var UA = String(navigator.userAgent || '');
@@ -3633,6 +3639,64 @@ const TRAKSY_WATCH_JS = String.raw`(function () {
     });
   }
 
+  // ---- live position refresh ------------------------------------------------
+  var POSITION_POLL_MS = 20000;
+  var positionQuery = location.search || '';
+  var canPollPosition = typeof fetch === 'function' && /[?&]uid=/.test(positionQuery);
+  var positionPollTimer = 0;
+  var positionInFlight = false;
+  var lastPositionSrc = frame.getAttribute('src') || '';
+
+  function setText(el, text) {
+    if (el && typeof text === 'string' && el.textContent !== text) el.textContent = text;
+  }
+  function applyPositionView(view) {
+    if (!view || typeof view !== 'object') return;
+    setText(noteEl, view.note);
+    if (typeof view.area === 'string' && view.area) {
+      areaLabel = view.area;
+      if (frameWrap.getAttribute('data-area') !== areaLabel) frameWrap.setAttribute('data-area', areaLabel);
+      setText(watchMapEl, areaLabel);
+    }
+    setText(headingEl, view.heading);
+    if (subEl && typeof view.subheading === 'string') {
+      setText(subEl, view.subheading);
+      subEl.hidden = !view.subheading;
+    }
+    if (codeEl && typeof view.headcode === 'string' && view.headcode) setText(codeEl, view.headcode);
+    if (openLink && typeof view.externalSrc === 'string' && view.externalSrc && openLink.getAttribute('href') !== view.externalSrc) {
+      openLink.setAttribute('href', view.externalSrc);
+    }
+    if (typeof view.title === 'string' && view.title) {
+      baseTitle = view.title;
+      if (!document.hidden) restoreTitle();
+    }
+    if (typeof view.iframeSrc === 'string' && view.iframeSrc && view.iframeSrc !== lastPositionSrc) {
+      lastPositionSrc = view.iframeSrc;
+      if (!pick.hidden) hidePick();
+      frame.src = view.iframeSrc;
+    }
+  }
+  function pollPosition() {
+    if (!canPollPosition || document.hidden || positionInFlight) return;
+    positionInFlight = true;
+    fetch('/traksy/position' + positionQuery, {
+      headers: { accept: 'application/json' },
+      cache: 'no-store',
+      credentials: 'same-origin'
+    }).then(function (r) {
+      return r.ok ? r.json() : null;
+    }).then(function (view) {
+      if (view && view.ok) applyPositionView(view);
+    }).catch(function () {}).then(function () {
+      positionInFlight = false;
+    });
+  }
+  function startPositionPoll() {
+    if (!canPollPosition || positionPollTimer) return;
+    positionPollTimer = setInterval(pollPosition, POSITION_POLL_MS);
+  }
+
   // ---- events --------------------------------------------------------------
   function primeAudio() { unlockAudio(); }
   document.addEventListener('pointerdown', primeAudio, { capture: true, passive: true });
@@ -3674,8 +3738,12 @@ const TRAKSY_WATCH_JS = String.raw`(function () {
   });
   window.addEventListener('hashchange', focusFromHash);
   document.addEventListener('visibilitychange', function () {
-    if (!document.hidden) { restoreTitle(); tick(); }
+    if (!document.hidden) { restoreTitle(); tick(); pollPosition(); }
   });
+  window.addEventListener('pageshow', function (ev) {
+    if (ev && ev.persisted) pollPosition();
+  });
+  window.addEventListener('online', pollPosition);
   window.addEventListener('storage', function (ev) {
     if (ev.key !== STORE_KEY && ev.key !== null) return;
     watches = loadWatches();
@@ -3689,6 +3757,7 @@ const TRAKSY_WATCH_JS = String.raw`(function () {
   // ---- boot ----------------------------------------------------------------
   renderPanel();
   focusFromHash();
+  startPositionPoll();
   try {
     var fd = frame.contentDocument;
     if (fd && fd.readyState === 'complete' && fd.body) attach();
@@ -3754,25 +3823,8 @@ const PWA_MANIFEST = {
   ],
 };
 
-async function serveTraksyPage(req, res, url) {
-  const rawHeadcode = (url.searchParams.get('headcode') || '').trim().toUpperCase();
-  const headcode = /^[A-Z0-9]{2,8}$/.test(rawHeadcode) ? rawHeadcode : '';
-  const uidRaw = (url.searchParams.get('uid') || '').trim();
-  const dateRaw = (url.searchParams.get('date') || '').trim() || ukToday();
-  const backRaw = url.searchParams.get('back') || '';
-  let backHref = '/';
-  if (uidRaw && /^\d{4}-\d{2}-\d{2}$/.test(dateRaw)) {
-    const uidPath = /^gb-nr:/i.test(uidRaw) ? uidRaw : `gb-nr:${uidRaw}`;
-    backHref = `/service/${encodeURIComponent(uidPath)}/${dateRaw}/detailed`;
-  }
-  if (/^\/(?!\/)[^\s"'<>]*$/.test(backRaw)) backHref = backRaw;
-
-  let resolved = null;
-  if (headcode && uidRaw) {
-    resolved = await resolveTraksyPosition(uidRaw, dateRaw, headcode);
-  }
+function buildTraksyView({ resolved, headcode }) {
   const displayHeadcode = (resolved && resolved.headcode) || headcode;
-
   let iframeSrc;
   let areaLabel;
   let note;
@@ -3801,6 +3853,76 @@ async function serveTraksyPage(req, res, url) {
     areaLabel = 'Traksy live map';
     note = 'No headcode supplied · showing the Traksy live map home';
   }
+  const heading = routeLine || areaLabel;
+  const subheading = routeLine ? `Map area: ${areaLabel}` : '';
+  const titleBits = [displayHeadcode, routeLine || areaLabel, 'Traksy live map'].filter(Boolean);
+  return {
+    displayHeadcode,
+    iframeSrc,
+    areaLabel,
+    note,
+    routeLine,
+    heading,
+    subheading,
+    title: `${titleBits.join(' · ')} | JJTrains`,
+    externalSrc: `${TRAKSY_ORIGIN}${iframeSrc}`,
+  };
+}
+
+async function serveTraksyPosition(req, res, url) {
+  const rawHeadcode = (url.searchParams.get('headcode') || '').trim().toUpperCase();
+  const headcode = /^[A-Z0-9]{2,8}$/.test(rawHeadcode) ? rawHeadcode : '';
+  const uidRaw = (url.searchParams.get('uid') || '').trim();
+  const dateRaw = (url.searchParams.get('date') || '').trim() || ukToday();
+  let resolved = null;
+  if (headcode && uidRaw) {
+    resolved = await resolveTraksyPosition(uidRaw, dateRaw, headcode);
+  }
+  const view = buildTraksyView({ resolved, headcode });
+  return sendJson(res, 200, {
+    ok: true,
+    resolved: Boolean(resolved && resolved.ok),
+    headcode: view.displayHeadcode,
+    heading: view.heading,
+    subheading: view.subheading,
+    note: view.note,
+    area: view.areaLabel,
+    iframeSrc: view.iframeSrc,
+    externalSrc: view.externalSrc,
+    title: view.title,
+    position: resolved && resolved.ok ? {
+      basis: resolved.basis,
+      pickAhead: Boolean(resolved.pickAhead),
+      lastReported: resolved.lastReported || '',
+      positionRow: resolved.positionRow || '',
+      mapId: resolved.mapId,
+      ref: resolved.ref,
+      mapName: resolved.mapName,
+      origin: resolved.origin || '',
+      destination: resolved.destination || '',
+    } : null,
+  }, { 'x-rtt-local-mirror': 'traksy-position' });
+}
+
+async function serveTraksyPage(req, res, url) {
+  const rawHeadcode = (url.searchParams.get('headcode') || '').trim().toUpperCase();
+  const headcode = /^[A-Z0-9]{2,8}$/.test(rawHeadcode) ? rawHeadcode : '';
+  const uidRaw = (url.searchParams.get('uid') || '').trim();
+  const dateRaw = (url.searchParams.get('date') || '').trim() || ukToday();
+  const backRaw = url.searchParams.get('back') || '';
+  let backHref = '/';
+  if (uidRaw && /^\d{4}-\d{2}-\d{2}$/.test(dateRaw)) {
+    const uidPath = /^gb-nr:/i.test(uidRaw) ? uidRaw : `gb-nr:${uidRaw}`;
+    backHref = `/service/${encodeURIComponent(uidPath)}/${dateRaw}/detailed`;
+  }
+  if (/^\/(?!\/)[^\s"'<>]*$/.test(backRaw)) backHref = backRaw;
+
+  let resolved = null;
+  if (headcode && uidRaw) {
+    resolved = await resolveTraksyPosition(uidRaw, dateRaw, headcode);
+  }
+  const view = buildTraksyView({ resolved, headcode });
+  const { displayHeadcode, iframeSrc, areaLabel, note, heading, subheading, externalSrc } = view;
   let jjHref = '/';
   if (uidRaw && /^\d{4}-\d{2}-\d{2}$/.test(dateRaw)) {
     const uidPath = /^gb-nr:/i.test(uidRaw) ? uidRaw : `gb-nr:${uidRaw}`;
@@ -3808,11 +3930,6 @@ async function serveTraksyPage(req, res, url) {
   } else if (/^\/service\/[^\s"'<>]*$/.test(backRaw)) {
     jjHref = backRaw;
   }
-  const externalSrc = `${TRAKSY_ORIGIN}${iframeSrc}`;
-
-  const heading = routeLine || areaLabel;
-  const subheading = routeLine ? `Map area: ${areaLabel}` : '';
-  const titleBits = [displayHeadcode, routeLine || areaLabel, 'Traksy live map'].filter(Boolean);
   const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -3827,7 +3944,7 @@ async function serveTraksyPage(req, res, url) {
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/assets/img/favicon/favicon-180-9219c090.png">
 <link rel="icon" type="image/svg+xml" href="/assets/img/favicon/jjtrains-favicon.svg">
-<title>${escapeHtml(titleBits.join(' · '))} | JJTrains</title>
+<title>${escapeHtml(view.title)}</title>
 <style>
   @font-face{font-family:urania;src:url("/assets/fonts/uraniamed-webfont.woff2") format("woff2");font-weight:400;font-style:normal;font-display:swap}
   @font-face{font-family:urania;src:url("/assets/fonts/uraniabol-webfont.woff2") format("woff2");font-weight:700;font-style:normal;font-display:swap}
@@ -3980,25 +4097,25 @@ async function serveTraksyPage(req, res, url) {
   </div>
   <span class="rtt-rule" aria-hidden="true"></span>
   <div class="rtt-service">
-    ${displayHeadcode ? `<span class="rtt-code">${escapeHtml(displayHeadcode)}</span>` : ''}
+    ${displayHeadcode ? `<span class="rtt-code" id="rtt-code">${escapeHtml(displayHeadcode)}</span>` : ''}
     <div class="rtt-titles">
-      <h1 class="rtt-heading">${escapeHtml(heading)}</h1>
-      ${subheading ? `<p class="rtt-sub">${escapeHtml(subheading)}</p>` : ''}
+      <h1 class="rtt-heading" id="rtt-heading">${escapeHtml(heading)}</h1>
+      <p class="rtt-sub" id="rtt-sub"${subheading ? '' : ' hidden'}>${escapeHtml(subheading)}</p>
     </div>
   </div>
   <nav class="rtt-actions" aria-label="Map controls">
     <button class="rtt-btn" id="rtt-watches-btn" type="button" aria-expanded="false" aria-controls="rtt-watch-panel" aria-label="Watched berths"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 11.4h9c-.9-1-1.3-2.1-1.3-4.1V6.7A3.2 3.2 0 0 0 8 3.5a3.2 3.2 0 0 0-3.2 3.2v.6c0 2-.4 3.1-1.3 4.1Z"/><path d="M6.6 13.2a1.5 1.5 0 0 0 2.8 0"/></svg>Watches<span class="rtt-count" id="rtt-watch-count">0</span></button>
     <a class="rtt-btn" href="${escapeHtml(backHref)}"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="square" aria-hidden="true"><path d="M9.5 3 4.5 8l5 5"/></svg>Back</a>
     <button class="rtt-btn" type="button" onclick="location.reload()">Refresh</button>
-    <a class="rtt-btn rtt-btn-primary" href="${escapeHtml(externalSrc)}" target="_blank" rel="noopener">Open on Traksy<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="square" aria-hidden="true"><path d="M6 3h7v7M13 3 5 11M11 9.5V13H3V5h3.5"/></svg></a>
+    <a class="rtt-btn rtt-btn-primary" id="rtt-open-traksy" href="${escapeHtml(externalSrc)}" target="_blank" rel="noopener">Open on Traksy<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="square" aria-hidden="true"><path d="M6 3h7v7M13 3 5 11M11 9.5V13H3V5h3.5"/></svg></a>
     <div class="rtt-watch-panel" id="rtt-watch-panel" hidden>
-      <div class="rtt-watch-head"><span>Watched berths</span><span class="rtt-watch-map">${escapeHtml(areaLabel)}</span></div>
+      <div class="rtt-watch-head"><span>Watched berths</span><span class="rtt-watch-map" id="rtt-watch-map">${escapeHtml(areaLabel)}</span></div>
       <ul class="rtt-watch-list" id="rtt-watch-list"></ul>
       <div class="rtt-watch-foot" id="rtt-watch-foot"><span class="rtt-foot-text">Tap a berth on the map, then “Notify me when a train appears here”.</span></div>
     </div>
   </nav>
 </header>
-<div class="rtt-status"><span class="rtt-status-mark" aria-hidden="true"></span><span class="rtt-note">${escapeHtml(note)}</span><span class="rtt-hint">Tap a berth on the map to get notified when a train appears there</span><span class="rtt-source">Traksy live map · traksy.uk</span></div>
+<div class="rtt-status"><span class="rtt-status-mark" aria-hidden="true"></span><span class="rtt-note" id="rtt-note">${escapeHtml(note)}</span><span class="rtt-hint">Tap a berth on the map to get notified when a train appears there</span><span class="rtt-source">Traksy live map · traksy.uk</span></div>
 <main class="rtt-frame" data-area="${escapeHtml(areaLabel)}">
   <iframe id="rtt-map" src="${escapeHtml(iframeSrc)}" title="${escapeHtml(`Traksy live map for ${displayHeadcode || 'live trains'}`)}" allow="fullscreen"></iframe>
   <div class="rtt-pick" id="rtt-pick" role="dialog" aria-label="Berth watch" hidden>
@@ -4169,6 +4286,11 @@ const server = http.createServer(async (req, res) => {
       const qs = passthrough.toString();
       res.writeHead(302, { location: qs ? `${target}?${qs}` : target });
       return res.end();
+    }
+
+    if (pathname === '/traksy/position') {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { ok: false, error: 'method not allowed' });
+      return await serveTraksyPosition(req, res, url);
     }
 
     if (pathname === '/traksy' || pathname === '/traksy/') {
