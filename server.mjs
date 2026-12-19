@@ -1194,10 +1194,15 @@ function normalizeNreService(svc, direction) {
   const origin = Array.isArray(svc.origin) ? svc.origin[0] : null;
   const destination = Array.isArray(svc.destination) ? svc.destination[0] : null;
   const trainUid = String(svc.trainUid || '').trim().toUpperCase();
+  const arrTiming = svc.arrivalInfo || {};
+  const depTiming = svc.departureInfo || {};
+  const fromStop = jd.from || {};
+  const toStop = jd.to || {};
   return {
     trainUid,
     rid: String(svc.rid || ''),
     operator: (svc.operator && svc.operator.name) || '',
+    operatorCode: String((svc.operator && svc.operator.code) || '').trim().toUpperCase(),
     originName: (origin && origin.locationName) || '',
     destinationName: (destination && destination.locationName) || '',
     destinationVia: String((destination && destination.via) || '').replace(/^via\s+/i, ''),
@@ -1211,6 +1216,23 @@ function normalizeNreService(svc, direction) {
     sched: ukHHMM(schedIso),
     est: ukHHMM(estIso),
     act: ukHHMM(actIso),
+    arrSchedIso: arrTiming.scheduled || null,
+    arrEstIso: arrTiming.estimated || null,
+    arrActIso: arrTiming.actual || null,
+    arrSched: ukHHMM(arrTiming.scheduled),
+    arrEst: ukHHMM(arrTiming.estimated),
+    arrAct: ukHHMM(arrTiming.actual),
+    depSchedIso: depTiming.scheduled || null,
+    depEstIso: depTiming.estimated || null,
+    depActIso: depTiming.actual || null,
+    depSched: ukHHMM(depTiming.scheduled),
+    depEst: ukHHMM(depTiming.estimated),
+    depAct: ukHHMM(depTiming.actual),
+    fromCrs: String(fromStop.crs || '').toUpperCase(),
+    toCrs: String(toStop.crs || '').toUpperCase(),
+    isFirstStop: Boolean(fromStop.isFirstStop),
+    isLastStop: Boolean(toStop.isLastStop),
+    headcode: '',
     date: ukDateOf(schedIso),
     stops: Number.isFinite(jd.stops) ? jd.stops : null,
   };
@@ -1379,7 +1401,145 @@ function boardUpsellHtml(name, crs, arrivals) {
   return `<a href="/plus/?utm_source=rtt&amp;utm_medium=web&amp;utm_content=link&amp;${crsParam}=${encodeURIComponent(crs)}" class="service ticket-upsell"><div class="time"><icon class="glyphicons glyphicons-ticket"></icon></div><div class="upsell-text">Buy tickets from ${escapeHtml(name)}<span class="show-for-medium"> through JJTrains Tickets, our ticket portal</span></div></a>`;
 }
 
+const NRE_DETAIL_TITLEROW_HTML = `<div class="titlerow show-for-medium">
+  <div class="stp">STP</div>
+  <div class="time plan a">Plan Arr</div>
+  <div class="time real a">Act Arr</div>
+  <div class="location o">Origin</div>
+  <div class="platform">Pl</div>
+  <div class="tid">ID</div>
+  <div class="toc">TOC</div>
+  <div class="location d">Destination</div>
+  <div class="time plan d">Plan Dep</div>
+  <div class="time real d">Act Dep</div>
+  <div class="cars"><span tooltip="Cars"><i class="glyphicons glyphicons-train"></i></span></div>
+</div>`;
+
+function nreClock(raw) {
+  return String(raw || '').replace(':', '');
+}
+
+function nreRealtimeClass(schedIso, estIso, actIso) {
+  const realIso = actIso || estIso;
+  if (!schedIso || !realIso) return '';
+  const schedMs = Date.parse(schedIso);
+  const realMs = Date.parse(realIso);
+  if (!Number.isFinite(schedMs) || !Number.isFinite(realMs)) return '';
+  const deltaMin = (realMs - schedMs) / 60000;
+  if (deltaMin >= 1) return 'late';
+  if (deltaMin <= -1) return 'early';
+  return 'rt';
+}
+
+function nreDetailedRowHtml(svc, crs) {
+  const cancelled = svc.cancelled;
+  const originHere = svc.isFirstStop && svc.fromCrs === crs;
+  const destHere = svc.isLastStop && svc.toCrs === crs;
+  const arrClass = cancelled ? 'canx' : nreRealtimeClass(svc.arrSchedIso, svc.arrEstIso, svc.arrActIso);
+  const depClass = cancelled ? 'canx' : nreRealtimeClass(svc.depSchedIso, svc.depEstIso, svc.depActIso);
+  const arrReal = svc.arrAct || svc.arrEst;
+  const depReal = svc.depAct || svc.depEst;
+  const varied = cancelled || ['late', 'early'].includes(arrClass) || ['late', 'early'].includes(depClass);
+  const stp = varied ? 'VAR' : 'WTT';
+  const platform = svc.platform
+    ? `<div class="platform c act ">${escapeHtml(svc.platform)}</div>`
+    : '<div class="platform">-</div>';
+  const originCell = originHere
+    ? '<div class="location o ts">Starts here</div>'
+    : `<div class="location o "><span>${escapeHtml(svc.originName || '')}</span></div>`;
+  const destinationCell = destHere
+    ? '<div class="location d ts">Terminates here</div>'
+    : `<div class="location d "><span>${escapeHtml(svc.destinationName || '')}</span></div>`;
+  const arrPlan = svc.arrSched
+    ? `<div class="time plan a gbtt">${escapeHtml(nreClock(svc.arrSched))}</div>`
+    : '<div class="time plan a ts"></div>';
+  const depPlan = svc.depSched
+    ? `<div class="time plan d gbtt ">${escapeHtml(nreClock(svc.depSched))}</div>`
+    : '<div class="time plan d wtt ts"></div>';
+  const arrRealCell = cancelled
+    ? '<div class="time real a canx h"><span>Cancel</span></div>'
+    : arrReal
+      ? `<div class="time real a act c ${arrClass}">${escapeHtml(nreClock(arrReal))}</div>`
+      : '<div class="time real a"></div>';
+  const depRealCell = cancelled
+    ? '<div class="time real d canx"><span>Cancel</span></div>'
+    : depReal
+      ? `<div class="time real d act c ${depClass}">${escapeHtml(nreClock(depReal))}</div>`
+      : '<div class="time real d exp "></div>';
+  const href = svc.trainUid ? `/service/gb-nr:${encodeURIComponent(svc.trainUid)}/${svc.date}/detailed#allox_id=0` : '/search/';
+  return `<a class="service ${originHere ? 'origin' : ''}${cancelled ? ' cancelled' : ''}" href="${href}">`
+    + `<div class="stp ${varied ? 'diff' : ''}">${stp}</div>`
+    + arrPlan + arrRealCell + originCell + platform
+    + `<div class="tid">${escapeHtml(svc.headcode || '')}</div>`
+    + `<div class="toc">${escapeHtml(svc.operatorCode || '')}</div>`
+    + destinationCell + depPlan + depRealCell
+    + '<div class="cars c"></div><div class="classname"></div><div class="lb lb1"></div><div class="lb lb2"></div><div class="lb lb3"></div></a>';
+}
+
+async function enrichBoardHeadcodes(board) {
+  const pending = board.services.filter((svc) => svc.trainUid && svc.date && !svc.headcode);
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < pending.length) {
+      const svc = pending[cursor++];
+      try {
+        const { parsed } = await getTraksyTrain(svc.trainUid, svc.date);
+        if (parsed && parsed.headcode) svc.headcode = parsed.headcode;
+      } catch {
+        // The detailed table still renders without a headcode.
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, pending.length) }, worker));
+}
+
+function renderNreDetailedBoardPage({ crs, direction, board }) {
+  const arrivals = direction === 'arrivals';
+  const tpl = loadFallbackShell('detailed-LBG.html');
+  const name = stationDisplayName(crs, board.stationName);
+  const boardLabel = arrivals ? 'Live Arrivals' : 'Live Departures';
+  const pageTitle = `${name} Detailed Timetable & Movements | JJTrains`;
+  const description = `Live ${arrivals ? 'arrivals' : 'departures'} from ${name}, with early platform information, train lengths and disruption info. Train times and running information from JJTrains.`;
+  const simpleHref = `/search/simple/gb-nr:${crs}${arrivals ? '/arrivals' : ''}`;
+  const detailedHref = `/search/detailed/gb-nr:${crs}${arrivals ? '/arrivals' : ''}`;
+  let out = retargetShellHead(tpl, { title: pageTitle, description, canonicalPath: detailedHref });
+  out = out.replace(/<body\b[^>]*>/i, '<body class="detail search panels" id="search_detailed" style="padding-bottom: 90px;">');
+  const headerHtml = `<div class="header-view">
+  <div class="header-text">
+    <h3>
+      ${escapeHtml(name)}
+      <small>${boardLabel}</small>
+    </h3>
+  </div>
+  <div class="toggle-box">
+    <div class="toggle"><a href="${simpleHref}">Simple</a><div class="active">Detailed</div></div>
+  </div>
+</div>`;
+  const headerIdx = out.indexOf('<div class="header-view">');
+  if (headerIdx < 0) throw new Error('detailed board shell header-view missing');
+  out = replaceOuterDiv(out, headerIdx, headerHtml);
+  out = out.split('gb-nr:LBG').join(`gb-nr:${crs}`);
+  out = out.replace(/origin_crs=LBG/g, `origin_crs=${crs}`).replace(/destination_crs=LBG/g, `destination_crs=${crs}`);
+  out = out.replace(/Buy tickets from London Bridge/g, `Buy tickets from ${escapeHtml(name)}`);
+  const messagesHtml = board.messages.map((m) => `<p>${m.severity ? `<strong>${escapeHtml(m.severity)}:</strong> ` : ''}${escapeHtml(m.text)}</p>`).join('');
+  if (messagesHtml) {
+    const marker = '<div class="callout condensed">';
+    const mi = out.indexOf(marker);
+    if (mi >= 0) out = out.slice(0, mi) + `<div class="callout warning nre-messages">${messagesHtml}</div>\n` + out.slice(mi);
+  }
+  const rows = board.services.map((svc) => nreDetailedRowHtml(svc, crs)).join('');
+  const inner = NRE_DETAIL_TITLEROW_HTML + (rows || `<p class="nre-board-empty">No live ${arrivals ? 'arrivals' : 'departures'} showing for ${escapeHtml(name)} right now. Try the <a href="${detailedHref}">board again</a> in a minute.</p>`);
+  const slIdx = out.indexOf('<div class="servicelist');
+  const slClose = slIdx >= 0 ? findMatchingDivClose(out, slIdx) : null;
+  if (!slClose) throw new Error('detailed board shell servicelist missing');
+  const slOpenEnd = out.indexOf('>', slIdx) + 1;
+  out = out.slice(0, slOpenEnd) + inner + out.slice(slClose.start);
+  out = out.replace(/(<input\b[^>]*\bname="location"[^>]*\bvalue=")[^"]*(")/i, (all, pre, post) => `${pre}${escapeHtml(name)}${post}`);
+  return out;
+}
+
 function renderNreBoardPage({ crs, direction, detailed, board }) {
+  if (detailed) return renderNreDetailedBoardPage({ crs, direction, board });
   const arrivals = direction === 'arrivals';
   const tpl = loadFallbackShell(arrivals ? 'simple-LBG-arrivals.html' : 'simple-LBG.html');
   const name = stationDisplayName(crs, board.stationName);
@@ -1441,29 +1601,81 @@ function splitTraksyTimeCell(cell) {
 }
 
 function parseTraksyDelayCode(code) {
-  const c = String(code || '').trim();
+  const c = String(code || '').replace(/\s+/g, '');
   if (!c) return { kind: '', display: '', minutes: 0 };
   if (/^OT$/i.test(c)) return { kind: 'nil', display: '', minutes: 0 };
-  const m = c.match(/^(\d+)(½)?([EL])$/i);
-  if (m) {
-    const late = m[3].toUpperCase() === 'L';
-    const half = m[2] || '';
-    return {
-      kind: late ? 'late' : 'early',
-      display: `${late ? '+' : '-'}${m[1]}${half}`,
-      minutes: (late ? 1 : -1) * (Number(m[1]) + (half ? 0.5 : 0)),
-    };
-  }
-  return { kind: '', display: c, minutes: 0 };
+  const m = c.match(/^(\d+)?(½)?([EL])$/i);
+  if (!m) return { kind: '', display: c, minutes: 0 };
+  const late = m[3].toUpperCase() === 'L';
+  const magnitude = Number(m[1] || '0') + (m[2] ? 0.5 : 0);
+  if (!magnitude) return { kind: '', display: '', minutes: 0 };
+  return {
+    kind: late ? 'late' : 'early',
+    display: '',
+    minutes: (late ? 1 : -1) * magnitude,
+    code: c,
+  };
 }
 
-function shiftUkTime(raw, minutes) {
-  const text = String(raw || '').trim();
-  const m = text.match(/^(\d{1,2}):(\d{2})/);
-  if (!m) return text;
-  let total = Number(m[1]) * 60 + Number(m[2]) + Math.round(minutes);
-  total = ((total % 1440) + 1440) % 1440;
-  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+const RAIL_FRACTION_MINUTES = { '¼': 0.25, '½': 0.5, '¾': 0.75 };
+
+function railTimeMinutes(raw) {
+  const text = String(raw || '').replace(/\s+/g, '');
+  const m = text.match(/^(\d{1,2}):(\d{2})([¼½¾])?$/);
+  if (!m) return NaN;
+  return Number(m[1]) * 60 + Number(m[2]) + (RAIL_FRACTION_MINUTES[m[3]] || 0);
+}
+
+// RTT prints service times as four digits with optional quarter marks.
+function railTimeHHMMFrac(raw) {
+  const mins = railTimeMinutes(raw);
+  if (!Number.isFinite(mins)) return String(raw || '').replace(/\s+/g, '').replace(':', '');
+  return railMinutesHHMMFrac(mins);
+}
+
+function railTimeHHMM(raw) {
+  const mins = railTimeMinutes(raw);
+  if (!Number.isFinite(mins)) return String(raw || '').replace(/\s+/g, '').replace(':', '');
+  return railMinutesHHMM(mins);
+}
+
+function railMinutesHHMM(total) {
+  const mins = ((Math.floor(total) % 1440) + 1440) % 1440;
+  return `${String(Math.floor(mins / 60)).padStart(2, '0')}${String(mins % 60).padStart(2, '0')}`;
+}
+
+function railMinutesHHMMFrac(total) {
+  let quarters = Math.round(total * 4) / 4;
+  quarters = ((quarters % 1440) + 1440) % 1440;
+  const whole = Math.floor(quarters);
+  const frac = quarters - whole;
+  const mark = frac === 0.25 ? '¼' : frac === 0.5 ? '½' : frac === 0.75 ? '¾' : '';
+  return `${String(Math.floor(whole / 60)).padStart(2, '0')}${String(whole % 60).padStart(2, '0')}${mark}`;
+}
+
+function formatRailDelayMinutes(minutes) {
+  const value = Number(minutes) || 0;
+  const whole = Math.floor(Math.abs(value) + 1e-9);
+  return `${value < 0 ? '-' : '+'}${whole}`;
+}
+
+function railDelayVisual(delayInfo) {
+  const kind = delayInfo && delayInfo.kind ? delayInfo.kind : '';
+  const minutes = Number(delayInfo && delayInfo.minutes) || 0;
+  const magnitude = Math.abs(minutes);
+  if (!kind) return { cls: '', text: '', show: false, minutes };
+  if (magnitude < 2) return { cls: 'nil', text: '', show: false, minutes };
+  return {
+    cls: magnitude >= 5 ? (minutes > 0 ? 'late' : 'early') : 'rt',
+    text: formatRailDelayMinutes(minutes),
+    show: true,
+    minutes,
+  };
+}
+
+function rttDateLabel(date) {
+  const m = String(date || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : String(date || '');
 }
 
 function stationNameForCrs(crs) {
@@ -1501,8 +1713,8 @@ function parseTraksyTrainPage(html, uid, date) {
     const pathCode = plainText((cells[1].match(/<span class="wtt">([\s\S]*?)<\/span>/i) || [])[1] || '');
     const arriveParts = splitTraksyTimeCell(cells[2]);
     const departParts = splitTraksyTimeCell(cells[4]);
-    const arriveDelay = plainText((cells[3].match(/<div class="delay">([\s\S]*?)<\/div>/i) || [])[1] || '');
-    const departDelay = plainText((cells[5].match(/<div class="delay">([\s\S]*?)<\/div>/i) || [])[1] || '');
+    const arriveDelay = plainText((cells[3].match(/<div class="delay[^"]*">([\s\S]*?)<\/div>/i) || [])[1] || '');
+    const departDelay = plainText((cells[5].match(/<div class="delay[^"]*">([\s\S]*?)<\/div>/i) || [])[1] || '');
     const passCell = /^pass$/i.test(departParts.realtime) || /^pass$/i.test(arriveParts.realtime);
     const pass = kind === 'pass' || passCell;
     const arr = arriveParts.realtime || arriveParts.wtt;
@@ -1576,7 +1788,25 @@ async function getTraksyTrain(uid, date) {
   }
 }
 
-const SVC_TITLEROWS_HTML = `<div class="titlerow">
+const SVC_SIMPLE_TITLEROWS_HTML = `<div class="titlerow">
+  <div class="lor"></div>
+  <div class="location"></div>
+  <div class="platform"></div>
+  <div class="gbtt title h">Planned</div>
+  <div class="realtime title">Realtime</div>
+</div>
+<div class="titlerow">
+  <div class="lor"></div>
+  <div class="location">Location</div>
+  <div class="platform">Pl</div>
+  <div class="gbtt arr h">Arr</div>
+  <div class="gbtt dep h">Dep</div>
+  <div class="realtime arr">Arr</div>
+  <div class="realtime dep">Dep</div>
+  <div class="realtime delay">Dly</div>
+</div>`;
+
+const SVC_DETAILED_TITLEROWS_HTML = `<div class="titlerow">
   <div class="location"></div>
   <div class="platform"></div>
   <div class="gbtt title">GBTT</div>
@@ -1594,63 +1824,247 @@ const SVC_TITLEROWS_HTML = `<div class="titlerow">
   <div class="route"><div class="path">Path</div><div class="line">Line</div></div>
 </div>`;
 
-function traksyServiceRow(stop, date, fallbackTime) {
+function traksyDelayInfo(stop) {
   const arrDelay = parseTraksyDelayCode(stop.arrDelay);
   const depDelay = parseTraksyDelayCode(stop.depDelay);
-  const delayInfo = depDelay.kind ? depDelay : arrDelay;
-  const actual = stop.current || Boolean(stop.arrDelay || stop.depDelay);
-  const fullName = stop.crs ? stationNameForCrs(stop.crs) : '';
-  const label = fullName ? `${fullName} [${stop.crs}]` : stop.name;
-  const hhmm = String(stop.dep || stop.arr || fallbackTime || '').replace(':', '').replace('½', '');
-  const nameHtml = stop.crs
-    ? `<a href="/search/detailed/gb-nr:${stop.crs}/${date}${hhmm ? '/' + hhmm : ''}" class="name" rel="nofollow">${escapeHtml(label)}</a>`
-    : `<span class="name">${escapeHtml(label)}</span>`;
-  const platformHtml = stop.platform
-    ? `<div class="platform c ${actual ? 'act' : 'exp'} ">${escapeHtml(stop.platform)}</div>`
-    : '<div class="platform"></div>';
-  const delayHtml = delayInfo.kind
-    ? `<div class="delay ${delayInfo.kind}">${escapeHtml(delayInfo.display)}</div>`
-    : '<div class="delay"></div>';
-  const routeHtml = `<div class="route"><div class="path">${escapeHtml(stop.pathCode || '')}</div><div class="line"></div></div>`;
-  if (stop.pass) {
-    const wttArr = stop.arrWtt || stop.arr || '';
-    const wttDep = stop.depWtt || stop.dep || wttArr;
-    return `<div class="location pass "><div class="location">${nameHtml}</div><div class="platform"></div><div class="gbtt"><div class="arr h "></div><div class="dep h "></div></div><div class="wtt"><div class="arr">${escapeHtml(wttArr)}</div><div class="dep">${escapeHtml(wttDep)}</div></div><div class="realtime"><div class="arr"><span class="pass">pass</span></div><div class="dep"><span class="pass">pass</span></div></div>${delayHtml}${routeHtml}</div>`;
-  }
-  const gbttArr = stop.arr || '';
-  const gbttDep = stop.dep || '';
-  const wttArr = stop.arrWtt || gbttArr;
-  const wttDep = stop.depWtt || gbttDep;
-  const rtArr = gbttArr ? shiftUkTime(gbttArr, arrDelay.minutes) : '';
-  const rtDep = gbttDep ? shiftUkTime(gbttDep, depDelay.minutes) : '';
-  const rtCls = actual ? 'rt act' : 'exp';
-  const rtCell = (dir, value) => (value
-    ? `<div class="${dir} ${rtCls}"><span>${escapeHtml(value)}</span></div>`
-    : `<div class="${dir}"></div>`);
-  return `<div class="location call public "><div class="location">${nameHtml}</div>${platformHtml}<div class="gbtt"><div class="arr h${gbttArr ? ' c' : ' '}">${escapeHtml(gbttArr)}</div><div class="dep h${gbttDep ? ' c' : ' '}">${escapeHtml(gbttDep)}</div></div><div class="wtt"><div class="arr">${escapeHtml(wttArr)}</div><div class="dep">${escapeHtml(wttDep)}</div></div><div class="realtime">${rtCell('arr', rtArr)}${rtCell('dep', rtDep)}</div>${delayHtml}${routeHtml}</div>`;
+  return { arrDelay, depDelay, effective: depDelay.kind ? depDelay : arrDelay };
 }
 
-function renderTraksyServicePage({ uid, date, parsed, backHref }) {
-  const tpl = loadFallbackShell('service-Y20544.html');
+function traksyDirectionDelay(info, which) {
+  if (which === 'arr') return info.arrDelay.kind ? info.arrDelay : info.depDelay;
+  return info.depDelay.kind ? info.depDelay : info.arrDelay;
+}
+
+// RTT marks a scheduled public call as "Not stopping" when the train passes
+// without a platform. On Traksy those rows have an empty platform, an arrival
+// delay, and no departure delay (other stops either carry a platform or have
+// both arrival and departure delay codes).
+function traksyIsPassStation(stop) {
+  if (!stop.crs || stop.pass) return false;
+  if (stop.platform) return false;
+  if (!stop.arr || !stop.dep) return false;
+  const arrKind = parseTraksyDelayCode(stop.arrDelay).kind;
+  const depKind = parseTraksyDelayCode(stop.depDelay).kind;
+  return Boolean(arrKind) && !depKind;
+}
+
+function inferCrsForPassRow(stop) {
+  if (stop.crs) return stop.crs;
+  const key = normalizeStationName(stop.name);
+  if (!key) return '';
+  const hit = stations.find((s) => normalizeStationName(s.description || s.name || '') === key);
+  return hit ? hit.crs : '';
+}
+
+function traksyRowIdentity(stop) {
+  const crs = stop.crs || inferCrsForPassRow(stop);
+  const fullName = crs ? stationNameForCrs(crs) : '';
+  const plainLabel = fullName || stop.name;
+  return { crs, plainLabel, detailLabel: crs ? `${plainLabel} [${crs}]` : plainLabel };
+}
+
+function traksyLinkHtml(stop, date, mode, time, label, simple) {
+  const crs = stop.crs || inferCrsForPassRow(stop);
+  const hhmm = String(time || '').replace(':', '').replace(/[^0-9]/g, '').slice(0, 4);
+  const href = crs ? `/search/${mode}/gb-nr:${crs}/${date}${hhmm ? '/' + hhmm : ''}` : '';
+  if (!href) return `<span class="name">${escapeHtml(label)}</span>`;
+  const inner = simple && crs
+    ? `<span class="crs" aria-hidden="true">${crs}</span>${escapeHtml(label)}`
+    : escapeHtml(label);
+  return `<a href="${href}" class="name" rel="nofollow">${inner}</a>`;
+}
+
+function traksyPlatformHtml(platform) {
+  return platform
+    ? `<div class="platform c act ">${escapeHtml(platform)}</div>`
+    : '<div class="platform"></div>';
+}
+
+function traksyPassPlatform(stop) {
+  const code = String(stop.pathCode || '').trim();
+  if (/^\d+[A-Za-z]?$/.test(code)) return code;
+  const plat = String(stop.platform || '').trim();
+  return /^\d+[A-Za-z]?$/.test(plat) ? plat : '';
+}
+
+function traksyActualOnBase(base, delayInfo, detailed) {
+  const mins = railTimeMinutes(base);
+  if (!Number.isFinite(mins)) return '';
+  const delta = delayInfo && delayInfo.kind ? Number(delayInfo.minutes) || 0 : 0;
+  return detailed ? railMinutesHHMMFrac(mins + delta) : railMinutesHHMM(mins + delta);
+}
+
+function traksyPublicActual(stop, which, detailed) {
+  const info = traksyDelayInfo(stop);
+  const passStation = traksyIsPassStation(stop);
+  if (which === 'dep') {
+    const base = passStation ? (stop.depWtt || stop.dep) : stop.dep;
+    return traksyActualOnBase(base, traksyDirectionDelay(info, 'dep'), detailed);
+  }
+  return traksyActualOnBase(stop.arr, traksyDirectionDelay(info, 'arr'), detailed);
+}
+
+function traksyPassActual(stop, detailed) {
+  const info = traksyDelayInfo(stop);
+  return traksyActualOnBase(stop.arrWtt || stop.arr, traksyDirectionDelay(info, 'arr'), detailed);
+}
+
+function traksyRealtimeClass(delayInfo, actual) {
+  if (!actual) return '';
+  const visual = railDelayVisual(delayInfo);
+  return visual.show ? visual.cls : 'rt';
+}
+
+function traksyDelayHtml(delayInfo, publicRow) {
+  const visual = railDelayVisual(delayInfo);
+  if (visual.show) return `<div class="delay ${visual.cls}">${visual.text}</div>`;
+  if (publicRow) return '<div class="delay nil"></div>';
+  return delayInfo && delayInfo.kind ? '<div class="delay nil"></div>' : '<div class="delay"></div>';
+}
+
+function traksySimpleRow(stop, date, fallbackTime, index, total) {
+  const info = traksyDelayInfo(stop);
+  const passStation = traksyIsPassStation(stop);
+  const lor = index === 0 ? 'lo' : index === total - 1 ? 'lt' : 'li';
+  const { plainLabel } = traksyRowIdentity(stop);
+  const nameHtml = traksyLinkHtml(stop, date, 'simple', stop.dep || stop.arr || fallbackTime, plainLabel, true);
+  const platformHtml = passStation ? '<div class="platform"></div>' : traksyPlatformHtml(stop.platform);
+  const gbttArr = railTimeHHMM(stop.arr);
+  const gbttDep = railTimeHHMM(stop.dep);
+  const gbttHtml = `<div class="gbtt arr h${gbttArr ? ' c' : ' '}">${escapeHtml(gbttArr)}</div><div class="gbtt dep h${gbttDep ? ' c' : ' '}">${escapeHtml(gbttDep)}</div>`;
+  if (passStation) {
+    return `<div class="location call public  "><div class="lor ${lor}     "></div><div class="location">${nameHtml}</div>${platformHtml}${gbttHtml}<div class="realtime cancel">Not stopping</div></div>`;
+  }
+  const arrActual = traksyPublicActual(stop, 'arr', false);
+  const depActual = traksyPublicActual(stop, 'dep', false);
+  const arrCls = traksyRealtimeClass(traksyDirectionDelay(info, 'arr'), arrActual);
+  const depCls = traksyRealtimeClass(traksyDirectionDelay(info, 'dep'), depActual);
+  const arrHtml = arrActual ? `<div class="realtime arr ${arrCls} act">${escapeHtml(arrActual)}</div>` : '<div class="realtime arr"></div>';
+  const depHtml = depActual ? `<div class="realtime dep ${depCls} act">${escapeHtml(depActual)}</div>` : '<div class="realtime dep"></div>';
+  const visual = railDelayVisual(info.effective);
+  const delayHtml = visual.show ? `<div class="realtime delay ${visual.cls}">${visual.text}</div>` : '<div class="realtime delay"></div>';
+  return `<div class="location call public  "><div class="lor ${lor}     "></div><div class="location">${nameHtml}</div>${platformHtml}${gbttHtml}${arrHtml}${depHtml}${delayHtml}</div>`;
+}
+
+function traksyDetailedPublicRow(stop, date, fallbackTime) {
+  const info = traksyDelayInfo(stop);
+  const passStation = traksyIsPassStation(stop);
+  const { detailLabel } = traksyRowIdentity(stop);
+  const nameHtml = traksyLinkHtml(stop, date, 'detailed', stop.dep || stop.arr || fallbackTime, detailLabel, false);
+  const platformHtml = traksyPlatformHtml(stop.platform);
+  const gbttArr = railTimeHHMM(stop.arr);
+  const gbttDep = railTimeHHMM(stop.dep);
+  const wttArr = railTimeHHMMFrac(stop.arrWtt || stop.arr);
+  const wttDep = railTimeHHMMFrac(stop.depWtt || stop.dep);
+  const gbttHtml = `<div class="gbtt"><div class="arr h${gbttArr ? ' c' : ' '}">${escapeHtml(gbttArr)}</div><div class="dep h${gbttDep ? ' c' : ' '}">${escapeHtml(gbttDep)}</div></div>`;
+  const wttHtml = `<div class="wtt"><div class="arr">${escapeHtml(wttArr)}</div><div class="dep">${escapeHtml(wttDep)}</div></div>`;
+  let realtimeHtml;
+  if (passStation) {
+    const depActual = traksyPublicActual(stop, 'dep', true);
+    const depCls = traksyRealtimeClass(traksyDirectionDelay(info, 'dep'), depActual);
+    const depHtml = depActual
+      ? `<div class="dep ${depCls} act"><span tooltip="TD">${escapeHtml(depActual)}</span></div>`
+      : '<div class="dep"></div>';
+    realtimeHtml = `<div class="realtime"><div class="pass">pass</div>${depHtml}</div>`;
+  } else {
+    const arrActual = traksyPublicActual(stop, 'arr', true);
+    const depActual = traksyPublicActual(stop, 'dep', true);
+    const arrCls = traksyRealtimeClass(traksyDirectionDelay(info, 'arr'), arrActual);
+    const depCls = traksyRealtimeClass(traksyDirectionDelay(info, 'dep'), depActual);
+    const arrHtml = arrActual
+      ? `<div class="arr ${arrCls} act"><span tooltip="TD">${escapeHtml(arrActual)}</span></div>`
+      : '<div class="arr"></div>';
+    const depHtml = depActual
+      ? `<div class="dep ${depCls} act"><span tooltip="TD">${escapeHtml(depActual)}</span></div>`
+      : '<div class="dep"></div>';
+    realtimeHtml = `<div class="realtime">${arrHtml}${depHtml}</div>`;
+  }
+  return `<div class="location call public  "><div class="location">${nameHtml}</div>${platformHtml}${gbttHtml}${wttHtml}${realtimeHtml}${traksyDelayHtml(info.effective, true)}<div class="route"><div class="path"></div><div class="line"></div></div></div>`;
+}
+
+function traksyDetailedPassRow(stop, date, fallbackTime) {
+  const info = traksyDelayInfo(stop);
+  const { detailLabel } = traksyRowIdentity(stop);
+  const passTime = stop.arrWtt || stop.arr || '';
+  const nameHtml = traksyLinkHtml(stop, date, 'detailed', passTime || fallbackTime, detailLabel, false);
+  const platformHtml = traksyPlatformHtml(traksyPassPlatform(stop));
+  const delayInfo = traksyDirectionDelay(info, 'arr');
+  const hasDelay = Boolean(delayInfo.kind);
+  const actual = traksyPassActual(stop, true);
+  const rtCls = traksyRealtimeClass(delayInfo, actual);
+  const realtimeHtml = hasDelay && actual
+    ? `<div class="realtime"><div class="pass">pass</div><div class="dep ${rtCls} act"><span tooltip="TD">${escapeHtml(actual)}</span></div></div>`
+    : '<div class="realtime"><div class="pass">pass</div><div class="noreport">No report</div></div>';
+  return `<div class="location   pass "><div class="location">${nameHtml}</div>${platformHtml}<div class="gbtt"><div class="arr h"></div><div class="dep h"></div></div><div class="wtt"><div class="pass">pass</div><div class="dep">${escapeHtml(railTimeHHMMFrac(passTime))}</div></div>${realtimeHtml}${traksyDelayHtml(delayInfo, false)}<div class="route"><div class="path"></div><div class="line"></div></div></div>`;
+}
+
+function traksySimpleMenu() {
+  return `<div class="callout"><ul>
+  <li><i class="glyphicons glyphicons-user"></i>Standard class only seating</li>
+  <li><i class="glyphicons glyphicons-card-diamonds"></i>Reservations available</li>
+</ul></div>`;
+}
+
+function traksyDetailedMenu(ctx) {
+  return `<div class="callout infopanel"><ul>
+  <li><i class="glyphicons glyphicons-database"></i>UID ${escapeHtml(ctx.uidClean)}, identity ${escapeHtml(ctx.headcode)}<br>Schedule from the Traksy train sheet</li>
+  <li><i class="glyphicons glyphicons-calendar"></i>${escapeHtml(ctx.dateLabel)}</li>
+  <li><i class="glyphicons glyphicons-folder-open"></i>Service details from the Traksy train sheet</li>
+</ul></div>
+<div class="callout infopanel"><ul>
+  <li><i class="glyphicons glyphicons-train"></i>${escapeHtml(ctx.operator)}</li>
+  <li><i class="glyphicons glyphicons-user"></i>Standard class only seating</li>
+  <li><i class="glyphicons glyphicons-card-diamonds"></i>Reservations available</li>
+</ul></div>
+<div class="callout infopanel"><ul>
+  <li><i class="glyphicons glyphicons-clock"></i>Live running via Traksy</li>
+  <li><i class="glyphicons glyphicons-globe"></i><a href="${escapeHtml(ctx.mapHref)}">Open live map</a></li>
+  ${ctx.backHref ? `<li><i class="glyphicons glyphicons-arrow-left"></i><a href="${escapeHtml(ctx.backHref)}">Back to board</a></li>` : ''}
+</ul></div>
+<div id="data-toggle"><div id="data-show"><a href="#">Show train information ⇣</a></div><div id="data-hide" style="display: none"><a href="#">Hide train information ⇡</a></div></div>`;
+}
+
+function traksyServiceContext({ uid, date, parsed, detailed, backHref }) {
   const uidClean = uid.replace(/^gb-nr:/i, '').toUpperCase();
   const headcode = parsed.headcode || uidClean;
-  const departTime = parsed.departTime || '';
+  const departTime = String(parsed.departTime || '').replace(/[^0-9]/g, '').slice(0, 4);
   const from = parsed.from || '';
   const to = parsed.to || '';
   const routeTitle = [from, to].filter(Boolean).join(' to ') || headcode;
-  const dateLabel = ukDateLabel(date);
-  const pageTitle = `${headcode}${departTime ? ' ' + departTime : ''} ${routeTitle} on ${dateLabel} | JJTrains`;
-  const description = `Real-time running for ${headcode}${departTime ? ' ' + departTime : ''} departure from ${from} to ${to} on ${dateLabel}. Timings, platforms and delays from JJTrains.`;
+  const dateLabel = rttDateLabel(date);
+  const operator = parsed.operator || 'Train operator';
   const servicePath = `gb-nr:${uidClean}`;
+  const titlePrefix = detailed ? `${headcode} ` : '';
+  const timePrefix = departTime ? `${departTime} ` : '';
+  const pageTitle = `${titlePrefix}${timePrefix}${routeTitle} on ${dateLabel} | JJTrains`;
+  const description = `Real-time running for ${titlePrefix}${timePrefix}departure from ${from} to ${to} on ${dateLabel}. Timings, platforms and delays from JJTrains.`;
+  const canonicalPath = `/service/${servicePath}/${date}${detailed ? '/detailed' : ''}`;
   const mapHref = `/traksy?headcode=${encodeURIComponent(headcode)}&uid=${encodeURIComponent(uidClean)}&date=${encodeURIComponent(date)}`;
   const today = ukToday();
   const whenLabel = date === today ? 'Departing today' : date > today ? `Departing on ${dateLabel}` : `Departed on ${dateLabel}`;
+  const headerHtml = `${detailed ? `${escapeHtml(headcode)} ` : ''}${departTime ? `${escapeHtml(departTime)} ` : ''}${from ? escapeHtml(from) : ''}${to ? ` <small>to</small> ${escapeHtml(to)}` : ''}`;
+  return { uidClean, headcode, departTime, from, to, routeTitle, dateLabel, operator, servicePath, pageTitle, description, canonicalPath, mapHref, whenLabel, headerHtml, backHref };
+}
+
+function traksyServiceTitleHtml(ctx) {
+  return `<div id="servicetitle">
+  <div><h3>
+    <div class="header" role="text">${ctx.headerHtml}</div><small>${escapeHtml(ctx.whenLabel)}</small>
+  </h3></div>
+  <div class="toc h3" role="text"><small class="show-for-medium">operated by</small><div>${escapeHtml(ctx.operator)}</div></div>
+</div>`;
+}
+
+function prepareTraksyServiceShell(ctx, detailed) {
+  const tpl = loadFallbackShell('service-Y20544.html');
   let out = retargetShellHead(tpl, {
-    title: pageTitle,
-    description,
-    canonicalPath: `/service/${servicePath}/${date}`,
+    title: ctx.pageTitle,
+    description: ctx.description,
+    canonicalPath: ctx.canonicalPath,
   });
-  out = out.replace(/<body\b[^>]*>/i, '<body class="train detail panels pax rt" id="train_detailed">');
+  out = out.replace(/<body\b[^>]*>/i, detailed
+    ? '<body class="train detail panels pax rt" id="train_detailed">'
+    : '<body class="train detail gridpanels rt" id="train_simple">');
   const dgIdx = out.indexOf('id="traindiagram-parent-container"');
   if (dgIdx >= 0) {
     const gridStart = out.lastIndexOf('<div class="grid-container">', dgIdx);
@@ -1659,52 +2073,72 @@ function renderTraksyServicePage({ uid, date, parsed, backHref }) {
       if (close) out = out.slice(0, gridStart) + out.slice(close.end);
     }
   }
-  const titleHtml = `<div id="servicetitle">
-  <div><h3>
-    <div class="header" role="text">${escapeHtml(headcode)}${departTime ? ' ' + escapeHtml(departTime) : ''} ${escapeHtml(from)}${to ? ` <small>to</small> ${escapeHtml(to)}` : ''}</div><small>${escapeHtml(whenLabel)}</small>
-  </h3></div>
-  <div class="toc h3" role="text"><small class="show-for-medium">operated by</small><div>${escapeHtml(parsed.operator || 'Train operator')}</div></div>
-</div>`;
   const titleIdx = out.indexOf('<div id="servicetitle">');
   if (titleIdx < 0) throw new Error('service shell servicetitle missing');
-  out = replaceOuterDiv(out, titleIdx, titleHtml);
-  const rows = parsed.stops.map((stop) => traksyServiceRow(stop, date, departTime)).join('');
-  const infoPanels = `<div class="callout infopanel"><ul>
-  <li><i class="glyphicons glyphicons-database"></i>UID ${escapeHtml(uidClean)}, identity ${escapeHtml(headcode)}<br>Schedule from the Traksy train sheet</li>
-  <li><i class="glyphicons glyphicons-calendar"></i>${escapeHtml(dateLabel)}</li>
-  <li><i class="glyphicons glyphicons-folder-open"></i>${parsed.stops.length} timing points</li>
-</ul></div>
-<div class="callout infopanel"><ul>
-  <li><i class="glyphicons glyphicons-train"></i>${escapeHtml(parsed.operator || 'Train operator')}</li>
-  ${departTime || from ? `<li><i class="glyphicons glyphicons-clock"></i>${departTime ? `Departs ${escapeHtml(departTime)}` : ''}${from ? `${departTime ? ' from ' : ''}${escapeHtml(from)}` : ''}</li>` : ''}
-  <li><i class="glyphicons glyphicons-user"></i>Live running via Traksy</li>
-</ul></div>
-<div class="callout infopanel nre-svc-menu"><div class="nre-svc-actions">
-  <a class="button" href="${mapHref}">Live map on Traksy</a>
-  ${backHref ? `<a class="button secondary" href="${escapeHtml(backHref)}">Back to board</a>` : '<a class="button secondary" href="/search/">Search stations</a>'}
-  <a class="button secondary" href="/service/${servicePath}/${encodeURIComponent(date)}/detailed">Retry full service view</a>
-</div></div>`;
+  return replaceOuterDiv(out, titleIdx, traksyServiceTitleHtml(ctx));
+}
+
+function traksyReplacePaneGrid(out, paneGridHtml) {
+  const menuIdx = out.indexOf('id="menu"');
+  const paneGridStart = menuIdx >= 0 ? out.lastIndexOf('<div class="grid-container">', menuIdx) : -1;
+  if (paneGridStart < 0) throw new Error('service shell pane grid missing');
+  return replaceOuterDiv(out, paneGridStart, paneGridHtml);
+}
+
+function renderTraksySimpleServicePage({ uid, date, parsed, backHref }) {
+  const ctx = traksyServiceContext({ uid, date, parsed, detailed: false, backHref });
+  let out = prepareTraksyServiceShell(ctx, false);
+  const stops = parsed.stops.filter((stop) => !stop.pass);
+  const rows = stops.map((stop, index) => traksySimpleRow(stop, date, ctx.departTime, index, stops.length)).join('');
+  const paneGridHtml = `<div class="grid-container">
+  <div class="panelcontainer small-right">
+    <div id="train-status"></div>
+    <div class="panel large" id="detailpane">
+      <div class="callout service">
+        <div class="locationlist">
+          ${SVC_SIMPLE_TITLEROWS_HTML}
+          ${rows}
+        </div>
+        <div class="alter-type"><a href="/service/${ctx.servicePath}/${date}/detailed" class="button secondary hollow">Go to detailed version</a></div>
+      </div>
+    </div>
+    <div id="menu" class="panel small detail-info">
+      ${traksySimpleMenu()}
+    </div>
+  </div>
+</div>`;
+  return traksyReplacePaneGrid(out, paneGridHtml);
+}
+
+function renderTraksyDetailedServicePage({ uid, date, parsed, backHref }) {
+  const ctx = traksyServiceContext({ uid, date, parsed, detailed: true, backHref });
+  let out = prepareTraksyServiceShell(ctx, true);
+  const rows = parsed.stops
+    .map((stop) => (stop.pass ? traksyDetailedPassRow(stop, date, ctx.departTime) : traksyDetailedPublicRow(stop, date, ctx.departTime)))
+    .join('');
   const paneGridHtml = `<div class="grid-container">
   <div class="panelcontainer">
     <div id="menu" class="panel small detail-info">
-      ${infoPanels}
+      ${traksyDetailedMenu(ctx)}
     </div>
     <div class="panel large" id="detailpane">
       <div class="callout service">
         <div class="locationlist">
-          ${SVC_TITLEROWS_HTML}
+          ${SVC_DETAILED_TITLEROWS_HTML}
           ${rows}
         </div>
-        <div class="alter-type"><a href="/service/${servicePath}/${date}" class="button secondary hollow">Go to simple version</a></div>
+        <div class="alter-type"><a href="/service/${ctx.servicePath}/${date}" class="button secondary hollow">Go to simple version</a></div>
       </div>
     </div>
   </div>
 </div>`;
-  const menuIdx = out.indexOf('id="menu"');
-  const paneGridStart = menuIdx >= 0 ? out.lastIndexOf('<div class="grid-container">', menuIdx) : -1;
-  if (paneGridStart < 0) throw new Error('service shell pane grid missing');
-  out = replaceOuterDiv(out, paneGridStart, paneGridHtml);
-  return out;
+  return traksyReplacePaneGrid(out, paneGridHtml);
+}
+
+function renderTraksyServicePage({ uid, date, parsed, backHref, detailed = false }) {
+  return detailed
+    ? renderTraksyDetailedServicePage({ uid, date, parsed, backHref })
+    : renderTraksySimpleServicePage({ uid, date, parsed, backHref });
 }
 
 function safeBoardBackHref(req) {
@@ -1764,6 +2198,7 @@ async function serveStationBoard(res, { target, crs, direction, detailed, snapsh
   if (/^[A-Z]{3}$/.test(crs)) {
     try {
       const { board, source, ageMs } = await getNreBoard(crs, direction);
+      if (detailed) await enrichBoardHeadcodes(board);
       return sendLiveHtml(res, renderNreBoardPage({ crs, direction, detailed, board }), source, ageMs);
     } catch (err) {
       console.warn(`[nre] board fallback failed for ${crs} ${direction}: ${err.message}`);
@@ -1776,7 +2211,7 @@ async function serveStationBoard(res, { target, crs, direction, detailed, snapsh
   return sendCaptureFailure(res, target, failure || new Error('no live data source available'));
 }
 
-async function serveServicePage(res, { req, target, uid, date, snapshotNames = [] }) {
+async function serveServicePage(res, { req, target, uid, date, detailed = false, snapshotNames = [] }) {
   let failure = null;
   if (CHROME_PATH && Date.now() >= capturePausedUntil) {
     try {
@@ -1793,7 +2228,7 @@ async function serveServicePage(res, { req, target, uid, date, snapshotNames = [
   if (/^[A-Za-z0-9_-]{2,24}$/.test(cleanUid) && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
     try {
       const { parsed, source, ageMs } = await getTraksyTrain(cleanUid, date);
-      const html = renderTraksyServicePage({ uid: cleanUid, date, parsed, backHref: safeBoardBackHref(req) });
+      const html = renderTraksyServicePage({ uid: cleanUid, date, parsed, backHref: safeBoardBackHref(req), detailed });
       return sendLiveHtml(res, html, source, ageMs);
     } catch (err) {
       console.warn(`[traksy] service fallback failed for ${cleanUid}/${date}: ${err.message}`);
@@ -3683,7 +4118,8 @@ const server = http.createServer(async (req, res) => {
         `service-${uidShort}-${date}.html`,
         `service-${uidShort}.html`,
       ];
-      return await serveServicePage(res, { req, target: url.pathname + url.search, uid, date, snapshotNames: candidates });
+      const detailed = m[3] === 'detailed';
+      return await serveServicePage(res, { req, target: url.pathname + url.search, uid, date, detailed, snapshotNames: candidates });
     }
 
     if (pathname === '/search/simple' || pathname === '/search/simple/') {
